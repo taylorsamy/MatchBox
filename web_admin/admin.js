@@ -50,6 +50,8 @@ function switchTab(tabId) {
         el.classList.toggle('active', el.id === 'tab-' + tabId);
     });
 
+    if (tabId === 'scoring') pollScoringEvents();
+
     // Lazy-load obs-web on first visit to OBS tab
     if (tabId === 'obs' && !obsFrameLoaded) {
         obsFrameLoaded = true;
@@ -92,6 +94,11 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btn-photos-reprocess').addEventListener('click', reprocessPhotos);
     document.getElementById('btn-photos-download').addEventListener('click', downloadPhotoModel);
     document.getElementById('btn-admin-password-remove').addEventListener('click', removeAdminPassword);
+    initScoringEvents();
+
+    // Open a tab from the address, e.g. /admin/#scoring
+    const hashTab = location.hash.slice(1);
+    if (hashTab && document.getElementById('tab-' + hashTab)) switchTab(hashTab);
 
     // Auto-scroll toggle
     const logContainer = document.getElementById('log-container');
@@ -618,4 +625,214 @@ function appendLog(entry) {
     if (autoScroll) {
         container.scrollTop = container.scrollHeight;
     }
+}
+
+// --- Scoring Events (debug page) ---
+// Every message from the scoring system's two WebSocket streams, with its full data.
+const scoring = { events: [], lastSeq: 0, paused: false, expandAll: false, summary: [], busy: false };
+const SCORING_MAX = 1000;
+const SCORING_STREAM_LABELS = { display: 'Display commands', match_events: 'Match events' };
+
+function initScoringEvents() {
+    ['scoring-filter-stream', 'scoring-filter-type', 'scoring-hide-pong', 'scoring-hide-backlog'].forEach((id) => {
+        document.getElementById(id).addEventListener('change', renderAllScoringEvents);
+    });
+    document.getElementById('btn-scoring-pause').addEventListener('click', () => {
+        scoring.paused = !scoring.paused;
+        document.getElementById('btn-scoring-pause').textContent = scoring.paused ? 'Resume' : 'Pause';
+        if (!scoring.paused) pollScoringEvents();
+    });
+    document.getElementById('btn-scoring-expand').addEventListener('click', () => {
+        scoring.expandAll = !scoring.expandAll;
+        document.getElementById('btn-scoring-expand').textContent = scoring.expandAll ? 'Collapse all' : 'Expand all';
+        document.querySelectorAll('#scoring-list details').forEach((d) => { d.open = scoring.expandAll; });
+    });
+    document.getElementById('btn-scoring-download').addEventListener('click', downloadScoringEvents);
+    document.getElementById('btn-scoring-clear').addEventListener('click', clearScoringEvents);
+    setInterval(pollScoringEvents, 1000);
+}
+
+async function pollScoringEvents() {
+    if (scoring.busy || scoring.paused || !document.getElementById('tab-scoring').classList.contains('active')) return;
+    scoring.busy = true;
+    try {
+        let data = await API.get('scoring-events?after=' + scoring.lastSeq);
+        if (data.last_seq < scoring.lastSeq) {
+            // MatchBox was restarted: start over
+            scoring.events = []; scoring.lastSeq = 0;
+            data = await API.get('scoring-events?after=0');
+        }
+        renderScoringStreams(data.streams || {}, data.file || '');
+        scoring.summary = data.summary || [];
+        renderScoringSummary();
+        const fresh = data.events || [];
+        if (fresh.length) {
+            scoring.events.push(...fresh);
+            if (scoring.events.length > SCORING_MAX) scoring.events.splice(0, scoring.events.length - SCORING_MAX);
+            scoring.lastSeq = fresh[fresh.length - 1].seq;
+            const list = document.getElementById('scoring-list');
+            for (const ev of fresh) {
+                if (scoringVisible(ev)) list.prepend(scoringEventElement(ev));
+            }
+            while (list.childElementCount > SCORING_MAX) list.lastElementChild.remove();
+            updateScoringCount();
+        }
+    } catch (e) {
+        // not running yet, or a network blip: try again next second
+    } finally {
+        scoring.busy = false;
+    }
+}
+
+function renderScoringStreams(streams, file) {
+    setText('scoring-file', file || 'not saved');
+    const box = document.getElementById('scoring-streams');
+    box.textContent = '';
+    for (const key of ['display', 'match_events']) {
+        const st = streams[key] || {};
+        const card = document.createElement('div');
+        card.className = 'scoring-stream';
+        const name = document.createElement('div');
+        name.className = 'name';
+        const dot = document.createElement('span');
+        dot.className = 'dot' + (st.connected ? ' on' : '');
+        name.append(dot, (st.label || SCORING_STREAM_LABELS[key]) + (key === 'display' ? ' (MatchBox acts on these)' : ' (recorded only)'));
+        const url = document.createElement('code');
+        url.textContent = st.url || 'Not connected yet: press Start';
+        card.append(name, url);
+        if (!st.connected && st.error) {
+            const err = document.createElement('div');
+            err.className = 'err';
+            err.textContent = st.error;
+            card.append(err);
+        }
+        box.append(card);
+    }
+}
+
+function renderScoringSummary() {
+    const tbody = document.querySelector('#scoring-summary tbody');
+    tbody.textContent = '';
+    if (!scoring.summary.length) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 5; td.className = 'muted'; td.textContent = 'No messages yet.';
+        tr.append(td); tbody.append(tr);
+    }
+    for (const row of scoring.summary) {
+        const tr = document.createElement('tr');
+        tr.title = 'Show only ' + row.type + ' events';
+        const cells = [row.stream_label, row.type, String(row.count), scoringTime(row.last), (row.fields || []).join(', ') || '(none)'];
+        cells.forEach((text, i) => {
+            const td = document.createElement('td');
+            td.textContent = text;
+            if (i === 1) td.className = 'type';
+            if (i === 4) td.className = 'fields';
+            tr.append(td);
+        });
+        tr.addEventListener('click', () => {
+            document.getElementById('scoring-filter-type').value = row.type;
+            renderAllScoringEvents();
+        });
+        tbody.append(tr);
+    }
+    setText('scoring-summary-count', scoring.summary.length ? `(${scoring.summary.length})` : '');
+
+    // Type filter: every type seen, keeping the current choice
+    const select = document.getElementById('scoring-filter-type');
+    const current = select.value;
+    const types = [...new Set(scoring.summary.map((r) => r.type))].sort();
+    if (select.options.length - 1 !== types.length || types.some((t, i) => select.options[i + 1].value !== t)) {
+        select.textContent = '';
+        select.append(new Option('All types', ''));
+        types.forEach((t) => select.append(new Option(t, t)));
+        select.value = types.includes(current) ? current : '';
+    }
+}
+
+function scoringVisible(ev) {
+    const stream = getVal('scoring-filter-stream');
+    const type = getVal('scoring-filter-type');
+    if (stream && ev.stream !== stream) return false;
+    if (type && ev.type !== type) return false;
+    if (document.getElementById('scoring-hide-pong').checked && ev.type === 'pong') return false;
+    if (document.getElementById('scoring-hide-backlog').checked && ev.backlog) return false;
+    return true;
+}
+
+function scoringTime(t) {
+    if (!t) return '--';
+    const d = new Date(t * 1000);
+    return d.toLocaleTimeString([], { hour12: false }) + '.' + String(d.getMilliseconds()).padStart(3, '0');
+}
+
+function scoringInfo(ev) {
+    const d = ev.data;
+    if (!d || typeof d !== 'object' || Array.isArray(d)) return '';
+    const p = (d.params && typeof d.params === 'object') ? d.params : (d.payload && typeof d.payload === 'object') ? d.payload : {};
+    const parts = [];
+    const field = p.field ?? d.field;
+    if (field !== undefined && field !== null) parts.push('field ' + field);
+    const match = p.matchName ?? p.shortName ?? d.matchName;
+    if (match) parts.push(String(match).trim());
+    return parts.join(' \u00b7 ');
+}
+
+function scoringEventElement(ev) {
+    const details = document.createElement('details');
+    details.className = 'sev';
+    details.open = scoring.expandAll;
+    const summary = document.createElement('summary');
+    const parts = [
+        ['t', scoringTime(ev.time)],
+        ['stream ' + ev.stream, SCORING_STREAM_LABELS[ev.stream] || ev.stream],
+        ['type', ev.type],
+        ['info', scoringInfo(ev)],
+    ];
+    if (ev.backlog) parts.push(['tag', 'backlog']);
+    for (const [cls, text] of parts) {
+        if (!text) continue;
+        const span = document.createElement('span');
+        span.className = cls;
+        span.textContent = text;
+        summary.append(span);
+    }
+    const pre = document.createElement('pre');
+    pre.textContent = ev.data !== null && ev.data !== undefined ? JSON.stringify(ev.data, null, 2) : String(ev.raw);
+    details.append(summary, pre);
+    return details;
+}
+
+function renderAllScoringEvents() {
+    const list = document.getElementById('scoring-list');
+    list.textContent = '';
+    for (let i = scoring.events.length - 1; i >= 0; i--) {
+        if (scoringVisible(scoring.events[i])) list.append(scoringEventElement(scoring.events[i]));
+    }
+    updateScoringCount();
+}
+
+function updateScoringCount() {
+    const shown = document.getElementById('scoring-list').childElementCount;
+    setText('scoring-count', scoring.events.length ? `(${shown} shown of ${scoring.events.length})` : '');
+}
+
+function downloadScoringEvents() {
+    const blob = new Blob([JSON.stringify(scoring.events, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'scoring-events-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+async function clearScoringEvents() {
+    if (!confirm('Clear the events shown here? (The file on the MatchBox computer keeps them.)')) return;
+    try { await API.post('scoring-events/clear'); } catch (e) {}
+    scoring.events = [];
+    scoring.summary = [];
+    renderScoringSummary();
+    renderAllScoringEvents();
 }

@@ -82,6 +82,14 @@ The admin page is at `http://ftcvideo.local/admin/`. On the computer running Mat
 
 There's no default password: until you set one, other devices can't log in. Changing either password logs everyone out, except the browser that made the change.
 
+### Scoring System Events (debug page)
+The admin page's **Scoring Events** tab (or **Show scoring system events** on the desktop app's Connection Settings tab) shows every message the FTC scoring system sends, with its full data, to help decide which events MatchBox should react to:
+
+- **Display commands** (`/stream/display/command/`): what the audience display is told to show. MatchBox switches scenes and cuts clips from these.
+- **Match events** (`/api/v2/stream/`): the match lifecycle (load, start, abort, commit, post). MatchBox only records these, for comparison.
+
+The page lists each event type seen with every field that appeared in it, and the events themselves (newest first, click one for its full JSON). You can filter by stream or type, download what's shown as JSON, or clear it. Messages arrive while MatchBox is running; the ones replayed right after connecting are marked "backlog". Everything is also saved to `scoring_events_<date>.jsonl` next to the MatchBox log file.
+
 ### Bitfocus Companion
 MatchBox can react to the scoring system's signals by pressing Companion buttons (Companion 3.0 or newer, using its HTTP remote control).
 1. In Companion, note the HTTP port (default `8000`).
