@@ -26,7 +26,7 @@ MatchBox is a standalone application that integrates with OBS and the *FIRST®* 
   - mDNS support for easy access (http://ftcvideo.local)
   - Perfect for anyone on the event network to review matches, even without a full internet connection
 - **Full remote administration**: Set an instance password, and you can have your team connect to MatchBox from anywhere, whether across the room or across the whole world, as long as you have an internet connection
-  - Optionally, enable the option to let the MatchBox team connect to your instance.  Let the experts help keep your stream running smoothly, no matter where you are in the world
+  - Set your own admin password to open the admin page from any device, here or through the relay. Use the same one on every MatchBox you run, and one password opens them all
 - **Bitfocus Companion Integration**: Press Companion buttons and set Companion custom variables from the scoring system's match signals (preview, show match, match start, ...), so Stream Decks, tally lights, graphics, etc. can follow the match automatically
 - **Robot Photos**: A phone-friendly page on the local web server for photographing robots. Photographers pick the team from the event's team list, backgrounds are removed automatically, and every photo is fitted onto the same size canvas and saved under its team number, ready to use in overlays and galleries. Optionally, each robot can be photographed twice: with red and with blue alliance signs
 - **Clipping continues even if the internet doesn't**: Internet at the event dropped out?  No worries!  MatchBox handles match clipping locally, and will upload the clips whenever internet returns.  No more loosing match footage forever because the internet dropped out for a time; MatchBox only needs the local connection to the scoring system to keep clipping away.
@@ -47,6 +47,7 @@ MatchBox is a standalone application that integrates with OBS and the *FIRST®* 
    - **Event Code**: Your FTC event code
    - **Scoring System Host**: Usually IP of scoring computer
    - **OBS WebSocket Password**: Set in OBS Tools > WebSocket Server Settings
+- **Testing without a scoring system or OBS:** untick **Connect to the FTC scoring system** and/or **Connect to OBS** on the Connection Settings tab (CLI: `--no-scoring`, `--no-obs`). MatchBox then starts without them, so you can try the web pages, robot photos, Companion setup and so on. Without the scoring system there are no match events; without OBS there's no scene switching and no match clips. The status shows turned-off connections in grey. Tick them again before the event
 - (Optional) Configure Scene Mapping tab to match your OBS scene names
 - Set output directory in Video & Web Settings
 - Click "Configure OBS Scenes" to auto-create:
@@ -72,6 +73,14 @@ MatchBox is a standalone application that integrates with OBS and the *FIRST®* 
 - **Local network (mDNS)**: http://ftcvideo.local:80 (or your configured port)
 - **Local network (manual)**: http://[computer-ip]:80 (or your configured port)
 - **Same computer**: http://localhost:80 (or your configured port)
+
+### Admin Page
+The admin page is at `http://ftcvideo.local/admin/`. On the computer running MatchBox it opens without a password. Phones and other computers need one of:
+
+- the **admin password**: set it on the **Remote Access** tab (type it and press **Set**, or in the web admin type it and **Save Config**). It's stored only as a salted hash, and the relay accepts it too. Untick **Accept the admin password** to turn it off without removing it;
+- the **Browser Password** (same tab), meant for sharing with event staff.
+
+There's no default password: until you set one, other devices can't log in. Changing either password logs everyone out, except the browser that made the change.
 
 ### Bitfocus Companion
 MatchBox can react to the scoring system's signals by pressing Companion buttons (Companion 3.0 or newer, using its HTTP remote control).
@@ -140,7 +149,11 @@ Notes:
 - Check OBS WebSocket server is enabled (Tools > WebSocket Server Settings)
 - Verify password matches
 - Ensure OBS is running before starting MatchBox
+- To start without OBS (for testing), untick **Connect to OBS** on the Connection Settings tab
 - Check Windows firewall isn't blocking connections
+
+### Admin Page Issues
+- Other devices can't log in: set an admin password or a Browser Password on the Remote Access tab (the login page says when neither is set)
 
 ### FTC Scoring System Issues
 - Verify event code is correct

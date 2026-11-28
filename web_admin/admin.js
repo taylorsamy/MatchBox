@@ -91,6 +91,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btn-stop-tunnel').addEventListener('click', stopTunnel);
     document.getElementById('btn-photos-reprocess').addEventListener('click', reprocessPhotos);
     document.getElementById('btn-photos-download').addEventListener('click', downloadPhotoModel);
+    document.getElementById('btn-admin-password-remove').addEventListener('click', removeAdminPassword);
 
     // Auto-scroll toggle
     const logContainer = document.getElementById('log-container');
@@ -153,8 +154,8 @@ function connectLogsWS() {
 function updateStatusUI(status) {
     // Status dots
     setDot('dot-running', status.running);
-    setDot('dot-obs', status.obs_connected);
-    setDot('dot-ftc', status.ftc_connected);
+    setDot('dot-obs', status.obs_connected, status.obs_enabled === false);
+    setDot('dot-ftc', status.ftc_connected, status.scoring_enabled === false);
     setDot('dot-tunnel', status.tunnel_connected);
 
     // Overview cards
@@ -182,9 +183,12 @@ function updateStatusUI(status) {
     if (stopTunnelBtn) stopTunnelBtn.disabled = !status.tunnel_connected;
 }
 
-function setDot(id, on) {
+function setDot(id, on, turnedOff) {
     const el = document.getElementById(id);
-    if (el) el.classList.toggle('on', !!on);
+    if (!el) return;
+    el.classList.toggle('on', !!on);
+    el.classList.toggle('off', !!turnedOff && !on);  // connection turned off in the settings: grey, not red
+    el.title = turnedOff ? 'Turned off in the Connection settings' : '';
 }
 
 function setText(id, text) {
@@ -232,6 +236,8 @@ async function loadClips() {
 // --- Config form ---
 function populateConfigForm(cfg) {
     setVal('cfg-event-code', cfg.event_code);
+    setChecked('cfg-scoring-enabled', cfg.scoring_enabled !== false);
+    setChecked('cfg-obs-enabled', cfg.obs_enabled !== false);
     setVal('cfg-scoring-host', cfg.scoring_host);
     setVal('cfg-scoring-port', cfg.scoring_port);
     setVal('cfg-obs-host', cfg.obs_host);
@@ -262,6 +268,7 @@ function populateConfigForm(cfg) {
     setVal('cfg-tunnel-password', cfg.tunnel_password);
     const allowAdmin = document.getElementById('cfg-tunnel-allow-admin');
     if (allowAdmin) allowAdmin.checked = cfg.tunnel_allow_admin !== false;
+    renderAdminPassword(cfg);
 
     // Companion
     setChecked('cfg-companion-enabled', cfg.companion_enabled === true);
@@ -284,6 +291,8 @@ function populateConfigForm(cfg) {
 function getConfigFromForm() {
     return {
         event_code: getVal('cfg-event-code'),
+        scoring_enabled: getChecked('cfg-scoring-enabled', true),
+        obs_enabled: getChecked('cfg-obs-enabled', true),
         scoring_host: getVal('cfg-scoring-host'),
         scoring_port: parseInt(getVal('cfg-scoring-port')) || 80,
         obs_host: getVal('cfg-obs-host'),
@@ -343,15 +352,40 @@ function getChecked(id, fallback) {
     return el ? el.checked : fallback;
 }
 
+function renderAdminPassword(cfg) {
+    setVal('cfg-admin-password', '');
+    const isSet = cfg.admin_password_set === true;
+    document.getElementById('cfg-admin-password').placeholder = isSet ? 'Leave blank to keep the current one' : 'Type a new admin password';
+    document.getElementById('btn-admin-password-remove').hidden = !isSet;
+    let text = isSet ? 'An admin password is set (stored only as a hash). Type a new one to change it.' : 'No admin password is set.';
+    if (isSet && cfg.tunnel_allow_admin === false) text += ' It is not accepted while the box below is unticked.';
+    if (!isSet && !cfg.tunnel_password) text += ' Other devices can\u2019t log in until you set one.';
+    setText('admin-password-status', text);
+}
+
 // --- Actions ---
 async function saveConfig() {
     try {
         const cfg = getConfigFromForm();
+        const newAdminPassword = getVal('cfg-admin-password');
+        if (newAdminPassword) cfg.admin_password = newAdminPassword;
         await API.post('config', cfg);
         const result = await API.post('save-config');
-        alert(result.ok ? 'Configuration saved!' : 'Error: ' + (result.error || 'Unknown'));
+        if (newAdminPassword) await loadConfig();  // clears the field, shows "set"
+        alert(result.ok ? 'Configuration saved!' + (newAdminPassword ? ' The new admin password is in use.' : '') : 'Error: ' + (result.error || 'Unknown'));
     } catch(e) {
         alert('Error saving config: ' + e.message);
+    }
+}
+
+async function removeAdminPassword() {
+    if (!confirm('Remove the admin password? Other devices can then only log in with the Browser Password, if one is set.')) return;
+    try {
+        await API.post('config', { admin_password_clear: true });
+        await API.post('save-config');
+        await loadConfig();
+    } catch(e) {
+        alert('Error: ' + e.message);
     }
 }
 

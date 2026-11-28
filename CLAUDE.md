@@ -67,6 +67,7 @@ The project uses **basedpyright** in strict mode. When writing or modifying code
 - `handler.py` - HTTP request handler with REST API routes, admin UI static file serving, and session-cookie authentication
 - `websocket_server.py` - WebSocket server for real-time log streaming, status updates, and OBS WebSocket proxy
 - `ws_tunnel_client.py` - WebSocket tunnel client that connects to a relay server for remote access
+- `auth.py` - Admin page passwords (`check_password`, `set_admin_password`) and signed session cookies
 
 **web_admin/** - Static HTML/CSS/JS for the browser-based admin dashboard (served by `handler.py` at `/admin/`)
 
@@ -105,7 +106,7 @@ FTC Scoring WebSocket → MatchBoxCore → OBS Scene Switch
 
 - **Local access**: Admin UI served at `/admin/`, API at `/api/`, clip downloads at `/`
 - **Remote access**: WS tunnel client connects to relay server; relay proxies HTTP/WS requests back through the tunnel
-- **Authentication**: HMAC-signed session cookies (`mb_session`), 24h expiry. Two-tier: instance password (per-instance) and admin password (hardcoded hash via `ADMIN_SALT`/`ADMIN_HASH`). Localhost requests bypass auth (for tunnel-proxied requests).
+- **Authentication** (`web_api/auth.py`): HMAC-signed session cookies (`mb_session`), 24h expiry, signed with a random per-install `session_secret` mixed with both passwords (changing one logs everyone out). Two passwords: the Browser Password (`tunnel_password`, plain, shared with staff) and the admin password, set in the UI and stored only as a salted SHA-256 hash (`admin_password_salt`/`admin_password_hash`, the format the relay checks; accepted while `tunnel_allow_admin`). There is no default password. `get_config_dict()` never returns `auth.SECRET_FIELDS`, and `update_config()` takes `admin_password` / `admin_password_clear` instead. Localhost requests bypass auth (for tunnel-proxied requests).
 - **Robot photos**: `/photos/` (page), `/photos/api/photos|status|teams|upload` (status and upload take `team` and an optional `color=red|blue`) and `/photos/img/<processed|thumbs>/<team>[-red|-blue].png` are open to the local network like clip downloads (uploads take the raw image as the body, with an optional `X-Photo-Pin` header when `robot_photo_pin` is set). Originals are never served, and `/robot_photos/` is blocked from the clip file server. `/api/photos`, `/api/photos/reprocess` and `/api/photos/download-model` are authenticated admin routes. The rsync sync excludes `robot_photos/`
 - **WebSocket paths**: `/ws/logs` (log streaming), `/ws/status` (status updates), `/ws/obs` (OBS WebSocket proxy)
 
@@ -114,8 +115,8 @@ FTC Scoring WebSocket → MatchBoxCore → OBS Scene Switch
 - Uses `obs-websocket-py` for OBS control with fallback methods for older API versions
 - Custom HTTP handler implements Range requests for progressive video playback
 - Configuration stored as JSON (`matchbox_config.json`) with CLI args taking priority
+- `scoring_enabled` / `obs_enabled` (Connection settings; CLI `--no-scoring` / `--no-obs`) let `monitor_ftc_websocket()` run without the scoring system (`_run_without_scoring_system()` idles until stopped) or without OBS (no scene switching or clips); `get_status()` reports both so the UIs can grey them out
 - Version derived from git tags via setuptools-scm
-- Admin password hash generated via `generate_admin_hash.py`
 
 ### Build System
 

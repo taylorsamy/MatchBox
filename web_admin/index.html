@@ -52,7 +52,7 @@
     <button class="tab-btn" data-tab="scenes">Scenes</button>
     <button class="tab-btn" data-tab="video">Video &amp; Web</button>
     <button class="tab-btn" data-tab="sync">Sync</button>
-    <button class="tab-btn" data-tab="tunnel">Tunnel</button>
+    <button class="tab-btn" data-tab="tunnel">Remote Access</button>
     <button class="tab-btn" data-tab="companion">Companion</button>
     <button class="tab-btn" data-tab="photos">Robot Photos</button>
     <button class="tab-btn" data-tab="logs">Logs</button>
@@ -87,6 +87,11 @@
     <div class="form-section">
         <h2>FTC Scoring System</h2>
         <div class="form-row">
+            <label for="cfg-scoring-enabled">
+                <input type="checkbox" id="cfg-scoring-enabled" checked> Connect to the FTC scoring system
+            </label>
+        </div>
+        <div class="form-row">
             <label for="cfg-scoring-host">Scoring System Host</label>
             <input type="text" id="cfg-scoring-host">
             <label for="cfg-scoring-port">Port</label>
@@ -101,6 +106,11 @@
     <div class="form-section">
         <h2>OBS Settings</h2>
         <div class="form-row">
+            <label for="cfg-obs-enabled">
+                <input type="checkbox" id="cfg-obs-enabled" checked> Connect to OBS
+            </label>
+        </div>
+        <div class="form-row">
             <label for="cfg-obs-host">OBS WebSocket Host</label>
             <input type="text" id="cfg-obs-host">
             <label for="cfg-obs-port">Port</label>
@@ -111,6 +121,8 @@
             <input type="password" id="cfg-obs-password">
         </div>
     </div>
+
+    <p class="form-hint" style="margin-left:0;">Untick a connection to start MatchBox without it, e.g. to try the web pages, robot photos or Companion without a scoring system or OBS. Without the scoring system there are no match events; without OBS there is no scene switching and no match clips. The event code is still needed. Takes effect at the next Start.</p>
 
 
 </div>
@@ -211,6 +223,23 @@
 <!-- Tunnel Tab -->
 <div class="tab-content" id="tab-tunnel">
     <div class="form-section">
+        <h2>Admin Page Access</h2>
+        <p class="form-hint" style="margin-left:0; margin-bottom:12px;">Phones and other computers need a password to open this admin page; the computer running MatchBox doesn't. Either the admin password or the Browser Password below works.</p>
+        <div class="form-row">
+            <label for="cfg-admin-password">Admin password</label>
+            <input type="password" id="cfg-admin-password" autocomplete="new-password" placeholder="Type a new admin password">
+        </div>
+        <p id="admin-password-status" class="form-hint" style="margin-left:0;">--</p>
+        <div class="form-row">
+            <label for="cfg-tunnel-allow-admin">
+                <input type="checkbox" id="cfg-tunnel-allow-admin" checked> Accept the admin password (here and through the relay)
+            </label>
+        </div>
+        <div class="form-row">
+            <button class="btn btn-secondary btn-sm" id="btn-admin-password-remove" hidden>Remove admin password</button>
+        </div>
+    </div>
+    <div class="form-section">
         <h2>Remote Access Tunnel</h2>
         <p class="form-hint" style="margin-left:0; margin-bottom:12px;">Connect to a relay server for off-site access to this MatchBox instance.</p>
         <div class="form-row">
@@ -219,12 +248,7 @@
         </div>
         <div class="form-row">
             <label for="cfg-tunnel-password">Browser Password</label>
-            <input type="password" id="cfg-tunnel-password" placeholder="Password for admin access">
-        </div>
-        <div class="form-row">
-            <label for="cfg-tunnel-allow-admin">
-                <input type="checkbox" id="cfg-tunnel-allow-admin" checked> Allow the MatchBox team to remotely connect to this instance
-            </label>
+            <input type="password" id="cfg-tunnel-password" placeholder="Password for event staff">
         </div>
     </div>
 </div>
