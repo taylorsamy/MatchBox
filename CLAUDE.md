@@ -115,6 +115,7 @@ FTC Scoring WebSocket → MatchBoxCore → OBS Scene Switch
 - Uses `obs-websocket-py` for OBS control with fallback methods for older API versions
 - Custom HTTP handler implements Range requests for progressive video playback
 - Configuration stored as JSON (`matchbox_config.json`) with CLI args taking priority
+- `scoring_enabled` / `obs_enabled` (Connection settings; CLI `--no-scoring` / `--no-obs`) let `monitor_ftc_websocket()` run without the scoring system (`_run_without_scoring_system()` idles until stopped) or without OBS (no scene switching or clips); `get_status()` reports both so the UIs can grey them out
 - Version derived from git tags via setuptools-scm
 
 ### Build System

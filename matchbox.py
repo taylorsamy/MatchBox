@@ -117,6 +117,9 @@ class MatchBoxConfig:
         self.event_code: str = ''
         self.scoring_host: str = ''
         self.scoring_port: int = 80
+        # Turn either off to start MatchBox without it (to try the web pages, robot photos, Companion...)
+        self.scoring_enabled: bool = True
+        self.obs_enabled: bool = True
         self.obs_host: str = 'localhost'
         self.obs_port: int = 4455
         self.obs_password: str = ''
@@ -251,6 +254,8 @@ class MatchBoxCore:
             'running': self.running,
             'obs_connected': self.obs_ws is not None,
             'ftc_connected': self.ftc_websocket is not None and not self.ftc_websocket.closed,
+            'obs_enabled': self.config.obs_enabled,
+            'scoring_enabled': self.config.scoring_enabled,
             'current_field': self.current_field,
             'clips_count': clips_count,
             'recording_info': recording_info,
@@ -292,8 +297,9 @@ class MatchBoxCore:
     def connect_to_obs(self) -> bool:
         """Connect to OBS WebSocket server"""
         try:
-            self.obs_ws = obswebsocket.obsws(self.config.obs_host, self.config.obs_port, self.config.obs_password)
-            self.obs_ws.connect()  # pyright: ignore[reportUnknownMemberType]
+            obs_ws = obswebsocket.obsws(self.config.obs_host, self.config.obs_port, self.config.obs_password)
+            obs_ws.connect()  # pyright: ignore[reportUnknownMemberType]
+            self.obs_ws = obs_ws  # only once connected: the status reports "OBS connected" from this
             logger.info("Connected to OBS WebSocket server")
             self.notify_status_change()
             return True
@@ -748,16 +754,28 @@ class MatchBoxCore:
             _ = self.start_web_server()
 
     async def monitor_ftc_websocket(self) -> None:
-        """Monitor FTC scoring system WebSocket for match events"""
-        if not self.connect_to_obs():
-            logger.error("Failed to connect to OBS. Exiting.")
+        """Monitor FTC scoring system WebSocket for match events.
+
+        OBS and the scoring system can each be turned off (``obs_enabled`` / ``scoring_enabled``,
+        Connection settings) to run MatchBox without them, e.g. to try other features."""
+        if not self.config.obs_enabled:
+            logger.warning("⚠️ Not connecting to OBS (turned off in the Connection settings): "
+                           + "no scene switching and no match clips")
+        elif not self.connect_to_obs():
+            logger.error("Failed to connect to OBS. Exiting. "
+                         + "(To start without OBS, untick \"Connect to OBS\" in the Connection settings.)")
             return
 
         # Ensure web server is running (may already be started)
         self.ensure_web_server()
 
         # Setup local video processing if OBS is recording
-        _ = self.setup_local_video_processor()
+        if self.obs_ws is not None:
+            _ = self.setup_local_video_processor()
+
+        if not self.config.scoring_enabled:
+            await self._run_without_scoring_system()
+            return
 
         ftc_ws_url = f"ws://{self.config.scoring_host}:{self.config.scoring_port}/stream/display/command/?code={self.config.event_code}"
         logger.info(f"Connecting to FTC WebSocket: {ftc_ws_url}")
@@ -807,7 +825,10 @@ class MatchBoxCore:
                             # FIXME: this feels unnecessary, just check the actual output structure
                             if field_number is not None and field_number != self.current_field:
                                 logger.info(f"Field change detected: {self.current_field} -> {field_number}")
-                                if self.switch_scene(field_number):
+                                if not self.config.obs_enabled:
+                                    self.current_field = field_number  # no OBS to switch; still shown in the status
+                                    self.notify_status_change()
+                                elif self.switch_scene(field_number):
                                     self.current_field = field_number
 
                         elif data.get("type") == "START_MATCH":
@@ -826,6 +847,8 @@ class MatchBoxCore:
                             if self.local_video_processor:
                                 logger.info("🎬 Scheduling delayed clip generation...")
                                 _ = asyncio.create_task(self.generate_match_clip_delayed(match_info))
+                            elif not self.config.obs_enabled:
+                                logger.info("🎬 No clip for this match: the OBS connection is turned off")
                             else:
                                 logger.error("❌ Local video processor not available for clipping")
 
@@ -848,6 +871,21 @@ class MatchBoxCore:
         except Exception as e:
             if self.running:
                 logger.error(f"WebSocket error: {e}")
+        finally:
+            await self.stop_monitoring()
+
+    async def _run_without_scoring_system(self) -> None:
+        """Stay running (web server, photos, admin page, OBS if connected) until stopped, with no match events"""
+        logger.warning("⚠️ Not connecting to the FTC scoring system (turned off in the Connection settings): "
+                       + "no match events, scene switching or clips")
+        self.running = True
+        self.notify_status_change()
+        logger.info("✅ MatchBox is running without the scoring system")
+        try:
+            while self.running:
+                await asyncio.sleep(0.5)
+        except asyncio.CancelledError:
+            pass  # Normal cancellation from stop_matchbox
         finally:
             await self.stop_monitoring()
 
@@ -1521,6 +1559,8 @@ class MatchBoxGUI:
 
         # Initialize instance variables for GUI widgets (set in load_config)
         self.event_code_var: tk.StringVar = tk.StringVar()
+        self.scoring_enabled_var: tk.BooleanVar = tk.BooleanVar(value=True)
+        self.obs_enabled_var: tk.BooleanVar = tk.BooleanVar(value=True)
         self.scoring_host_var: tk.StringVar = tk.StringVar()
         self.scoring_port_var: tk.IntVar = tk.IntVar()
         self.obs_host_var: tk.StringVar = tk.StringVar()
@@ -1707,33 +1747,45 @@ class MatchBoxGUI:
         ttk.Label(conn_frame, text="FTC Scoring System", font=("", 12, "bold")).grid(
             row=0, column=0, columnspan=3, sticky=tk.W, pady=(0, 5))
 
-        ttk.Label(conn_frame, text="Scoring System Host:").grid(row=1, column=0, sticky=tk.W, pady=2, padx=(0, 10))
+        ttk.Checkbutton(conn_frame, text="Connect to the FTC scoring system", variable=self.scoring_enabled_var).grid(
+            row=1, column=0, columnspan=4, sticky=tk.W, pady=2)
+
+        ttk.Label(conn_frame, text="Scoring System Host:").grid(row=2, column=0, sticky=tk.W, pady=2, padx=(0, 10))
         ttk.Entry(conn_frame, textvariable=self.scoring_host_var, width=30).grid(
-            row=1, column=1, sticky=tk.W, pady=2)
-
-        ttk.Label(conn_frame, text="Port:").grid(row=1, column=2, sticky=tk.W, pady=2, padx=10)
-        ttk.Entry(conn_frame, textvariable=self.scoring_port_var, width=6, validate="key", validatecommand=(self.vcmd, "%P")).grid(
-            row=1, column=3, sticky=tk.W, pady=2)
-
-        ttk.Label(conn_frame, text="Event Code:").grid(row=2, column=0, sticky=tk.W, pady=2, padx=(0, 10))
-        ttk.Entry(conn_frame, textvariable=self.event_code_var, width=30).grid(
             row=2, column=1, sticky=tk.W, pady=2)
+
+        ttk.Label(conn_frame, text="Port:").grid(row=2, column=2, sticky=tk.W, pady=2, padx=10)
+        ttk.Entry(conn_frame, textvariable=self.scoring_port_var, width=6, validate="key", validatecommand=(self.vcmd, "%P")).grid(
+            row=2, column=3, sticky=tk.W, pady=2)
+
+        ttk.Label(conn_frame, text="Event Code:").grid(row=3, column=0, sticky=tk.W, pady=2, padx=(0, 10))
+        ttk.Entry(conn_frame, textvariable=self.event_code_var, width=30).grid(
+            row=3, column=1, sticky=tk.W, pady=2)
 
         # OBS Settings
         ttk.Label(conn_frame, text="OBS Settings", font=("", 12, "bold")).grid(
-            row=3, column=0, columnspan=3, sticky=tk.W, pady=(10, 5))
+            row=4, column=0, columnspan=3, sticky=tk.W, pady=(10, 5))
 
-        ttk.Label(conn_frame, text="OBS WebSocket Host:").grid(row=4, column=0, sticky=tk.W, pady=2, padx=(0, 10))
+        ttk.Checkbutton(conn_frame, text="Connect to OBS", variable=self.obs_enabled_var).grid(
+            row=5, column=0, columnspan=4, sticky=tk.W, pady=2)
+
+        ttk.Label(conn_frame, text="OBS WebSocket Host:").grid(row=6, column=0, sticky=tk.W, pady=2, padx=(0, 10))
         ttk.Entry(conn_frame, textvariable=self.obs_host_var, width=30).grid(
-            row=4, column=1, sticky=tk.W, pady=2)
+            row=6, column=1, sticky=tk.W, pady=2)
 
-        ttk.Label(conn_frame, text="Port:").grid(row=4, column=2, sticky=tk.W, pady=2, padx=10)
+        ttk.Label(conn_frame, text="Port:").grid(row=6, column=2, sticky=tk.W, pady=2, padx=10)
         ttk.Entry(conn_frame, textvariable=self.obs_port_var, width=6, validate="key", validatecommand=(self.vcmd, "%P")).grid(
-            row=4, column=3, sticky=tk.W, pady=2)
+            row=6, column=3, sticky=tk.W, pady=2)
 
-        ttk.Label(conn_frame, text="Password:").grid(row=5, column=0, sticky=tk.W, pady=2, padx=(0, 10))
+        ttk.Label(conn_frame, text="Password:").grid(row=7, column=0, sticky=tk.W, pady=2, padx=(0, 10))
         ttk.Entry(conn_frame, textvariable=self.obs_password_var, width=30, show="*").grid(
-            row=5, column=1, sticky=tk.W, pady=2)
+            row=7, column=1, sticky=tk.W, pady=2)
+
+        ttk.Label(conn_frame, foreground="gray", text="\n".join([
+            "Untick a connection to start MatchBox without it, e.g. to try the web pages, robot photos or",
+            "Companion without a scoring system or OBS. Without the scoring system there are no match events;",
+            "without OBS there is no scene switching and no match clips. The event code is still needed.",
+        ])).grid(row=8, column=0, columnspan=4, sticky=tk.W, pady=(10, 0))
 
     def create_scene_mapping_tab(self, notebook: ttk.Notebook) -> None:
         """Create scene mapping tab"""
@@ -2127,6 +2179,8 @@ class MatchBoxGUI:
     def load_gui_to_config(self):
         """Set configuration from GUI"""
         self.config.event_code = self.event_code_var.get()
+        self.config.scoring_enabled = self.scoring_enabled_var.get()
+        self.config.obs_enabled = self.obs_enabled_var.get()
         self.config.scoring_host = self.scoring_host_var.get()
         self.config.scoring_port = self.scoring_port_var.get()
         self.config.obs_host = self.obs_host_var.get()
@@ -2172,6 +2226,8 @@ class MatchBoxGUI:
     def load_config_to_gui(self, config: MatchBoxConfig) -> None:
         """Load configuration into GUI"""
         self.event_code_var.set(config.event_code)
+        self.scoring_enabled_var.set(config.scoring_enabled)
+        self.obs_enabled_var.set(config.obs_enabled)
         self.scoring_host_var.set(config.scoring_host)
         self.scoring_port_var.set(config.scoring_port)
         self.obs_host_var.set(config.obs_host)

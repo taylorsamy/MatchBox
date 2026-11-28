@@ -354,6 +354,7 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                     before = (self._core.config.tunnel_password, self._core.config.admin_password_hash)
                     self._core.update_config(data)
                     logger.info("Configuration updated via web API")
+                    self._core.notify_status_change()  # the status shows settings too (e.g. connections turned off)
                     headers: dict[str, str] = {}
                     if (self._core.config.tunnel_password, self._core.config.admin_password_hash) != before:
                         # A password changed, which signs everyone out: keep this browser signed in

@@ -47,6 +47,7 @@ MatchBox is a standalone application that integrates with OBS and the *FIRST®* 
    - **Event Code**: Your FTC event code
    - **Scoring System Host**: Usually IP of scoring computer
    - **OBS WebSocket Password**: Set in OBS Tools > WebSocket Server Settings
+- **Testing without a scoring system or OBS:** untick **Connect to the FTC scoring system** and/or **Connect to OBS** on the Connection Settings tab (CLI: `--no-scoring`, `--no-obs`). MatchBox then starts without them, so you can try the web pages, robot photos, Companion setup and so on. Without the scoring system there are no match events; without OBS there's no scene switching and no match clips. The status shows turned-off connections in grey. Tick them again before the event
 - (Optional) Configure Scene Mapping tab to match your OBS scene names
 - Set output directory in Video & Web Settings
 - Click "Configure OBS Scenes" to auto-create:
@@ -139,6 +140,7 @@ Notes:
 - Check OBS WebSocket server is enabled (Tools > WebSocket Server Settings)
 - Verify password matches
 - Ensure OBS is running before starting MatchBox
+- To start without OBS (for testing), untick **Connect to OBS** on the Connection Settings tab
 - Check Windows firewall isn't blocking connections
 
 ### Admin Page Issues

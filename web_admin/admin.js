@@ -154,8 +154,8 @@ function connectLogsWS() {
 function updateStatusUI(status) {
     // Status dots
     setDot('dot-running', status.running);
-    setDot('dot-obs', status.obs_connected);
-    setDot('dot-ftc', status.ftc_connected);
+    setDot('dot-obs', status.obs_connected, status.obs_enabled === false);
+    setDot('dot-ftc', status.ftc_connected, status.scoring_enabled === false);
     setDot('dot-tunnel', status.tunnel_connected);
 
     // Overview cards
@@ -183,9 +183,12 @@ function updateStatusUI(status) {
     if (stopTunnelBtn) stopTunnelBtn.disabled = !status.tunnel_connected;
 }
 
-function setDot(id, on) {
+function setDot(id, on, turnedOff) {
     const el = document.getElementById(id);
-    if (el) el.classList.toggle('on', !!on);
+    if (!el) return;
+    el.classList.toggle('on', !!on);
+    el.classList.toggle('off', !!turnedOff && !on);  // connection turned off in the settings: grey, not red
+    el.title = turnedOff ? 'Turned off in the Connection settings' : '';
 }
 
 function setText(id, text) {
@@ -233,6 +236,8 @@ async function loadClips() {
 // --- Config form ---
 function populateConfigForm(cfg) {
     setVal('cfg-event-code', cfg.event_code);
+    setChecked('cfg-scoring-enabled', cfg.scoring_enabled !== false);
+    setChecked('cfg-obs-enabled', cfg.obs_enabled !== false);
     setVal('cfg-scoring-host', cfg.scoring_host);
     setVal('cfg-scoring-port', cfg.scoring_port);
     setVal('cfg-obs-host', cfg.obs_host);
@@ -286,6 +291,8 @@ function populateConfigForm(cfg) {
 function getConfigFromForm() {
     return {
         event_code: getVal('cfg-event-code'),
+        scoring_enabled: getChecked('cfg-scoring-enabled', true),
+        obs_enabled: getChecked('cfg-obs-enabled', true),
         scoring_host: getVal('cfg-scoring-host'),
         scoring_port: parseInt(getVal('cfg-scoring-port')) || 80,
         obs_host: getVal('cfg-obs-host'),

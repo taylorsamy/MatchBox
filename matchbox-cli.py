@@ -33,12 +33,14 @@ Examples:
     _ = ftc_group.add_argument("--event-code", required=True, help="FTC Event Code (required)")
     _ = ftc_group.add_argument("--scoring-host", default="localhost", help="Scoring system host (default: localhost)")
     _ = ftc_group.add_argument("--scoring-port", type=int, default=80, help="Scoring system port (default: 80)")
+    _ = ftc_group.add_argument("--no-scoring", action="store_true", help="Run without the scoring system (no match events), e.g. to test other features")
 
     # OBS Settings
     obs_group = parser.add_argument_group("OBS Settings")
     _ = obs_group.add_argument("--obs-host", default="localhost", help="OBS WebSocket host (default: localhost)")
     _ = obs_group.add_argument("--obs-port", type=int, default=4455, help="OBS WebSocket port (default: 4455)")
     _ = obs_group.add_argument("--obs-password", default="", help="OBS WebSocket password")
+    _ = obs_group.add_argument("--no-obs", action="store_true", help="Run without OBS (no scene switching or clips), e.g. to test other features")
 
     # Scene Mapping
     scene_group = parser.add_argument_group("Scene Mapping")
@@ -98,6 +100,8 @@ Examples:
     if cast(str, args.obs_password): config.obs_password = cast(str, args.obs_password)
     if cast(str, args.output_dir): config.output_dir = cast(str, args.output_dir)
     if cast(int, args.web_port): config.web_port = cast(int, args.web_port)
+    if cast(bool, args.no_scoring): config.scoring_enabled = False
+    if cast(bool, args.no_obs): config.obs_enabled = False
     if cast(str, args.field1_scene): config.field_scene_mapping = {
         1: cast(str, args.field1_scene),
         2: cast(str, args.field2_scene),
@@ -172,8 +176,8 @@ Examples:
     # Normal operation
     print("Starting MatchBox™ for FIRST® Tech Challenge...")
     print(f"Event Code: {config.event_code}")
-    print(f"Scoring System: {config.scoring_host}:{config.scoring_port}")
-    print(f"OBS WebSocket: {config.obs_host}:{config.obs_port}")
+    print(f"Scoring System: {config.scoring_host}:{config.scoring_port}" if config.scoring_enabled else "Scoring System: not connecting (turned off)")
+    print(f"OBS WebSocket: {config.obs_host}:{config.obs_port}" if config.obs_enabled else "OBS WebSocket: not connecting (turned off)")
     print(f"Match clips will be available at: http://localhost:{config.web_port}")
     print()
     print("Press Ctrl+C to stop")

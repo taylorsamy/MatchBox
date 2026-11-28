@@ -91,6 +91,7 @@ body {
 }
 
 .dot.on { background: var(--green); }
+.dot.off { background: var(--text-muted); }
 
 /* Tabs */
 .tab-bar {
