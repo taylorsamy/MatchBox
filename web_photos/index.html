@@ -101,6 +101,23 @@
         .color-btn.blue { border-color: color-mix(in srgb, var(--blue) 55%, var(--border)); }
         .colors.invalid .color-btn { border-color: var(--err); }
         .color-hint { min-height: 1.3em; margin: 6px 2px 0; font-size: 14px; color: var(--muted); }
+        .color-hint:empty { display: none; }
+        .facing {
+            display: flex; align-items: center; gap: 12px; margin-top: 10px; padding: 10px 12px;
+            border-radius: 10px; border: 2px solid; font-size: 17px; font-weight: 700; color: #fff;
+        }
+        .facing.red { border-color: var(--red); background: color-mix(in srgb, var(--red) 16%, transparent); }
+        .facing.blue { border-color: var(--blue); background: color-mix(in srgb, var(--blue) 16%, transparent); }
+        .facing svg { width: 56px; height: 32px; flex: none; }
+        .facing.red svg { color: var(--red); } .facing.blue svg { color: var(--blue); }
+        .facing.left svg { transform: scaleX(-1); }
+        .facing small { display: block; margin-top: 2px; font-weight: 400; font-size: 13px; color: var(--muted); }
+        .preview { position: relative; }
+        .facing-badge {
+            position: absolute; top: 8px; left: 50%; transform: translateX(-50%); padding: 5px 14px; border-radius: 16px;
+            color: #fff; font-weight: 700; font-size: 15px; white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, .45);
+        }
+        .facing-badge.red { background: var(--red); } .facing-badge.blue { background: var(--blue); }
         .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-left: 5px; vertical-align: middle; }
         .dot.red { background: var(--red); } .dot.blue { background: var(--blue); }
         .grid.pairs { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
@@ -162,8 +179,12 @@
         <div class="row" id="color-row" hidden>
             <span class="field" id="color-label" style="display:block;font-weight:600;margin:0 0 6px;">Alliance signs on the robot</span>
             <div class="colors" id="colors" role="radiogroup" aria-labelledby="color-label">
-                <button type="button" class="color-btn red" data-color="red" role="radio" aria-checked="false">Red signs</button>
-                <button type="button" class="color-btn blue" data-color="blue" role="radio" aria-checked="false">Blue signs</button>
+                <button type="button" class="color-btn red" data-color="red" role="radio" aria-checked="false">Red signs →</button>
+                <button type="button" class="color-btn blue" data-color="blue" role="radio" aria-checked="false">← Blue signs</button>
+            </div>
+            <div class="facing" id="facing" hidden>
+                <svg viewBox="0 0 56 32" aria-hidden="true"><path d="M3 16h44M33 4l14 12-14 12" fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <div><span id="facing-text"></span><small id="facing-sub"></small></div>
             </div>
             <p class="color-hint" id="color-hint" aria-live="polite"></p>
         </div>
@@ -187,7 +208,7 @@
 
         <!-- Step 2: check the photo and the team, then upload -->
         <div id="step-preview" hidden>
-            <div class="preview"><img id="preview-img" alt="Photo preview"></div>
+            <div class="preview"><img id="preview-img" alt="Photo preview"><div class="facing-badge" id="preview-facing" hidden></div></div>
             <p class="confirm" id="confirm"></p>
             <div id="step-progress" hidden><div class="progress" id="progress"><div></div></div></div>
             <div class="buttons">
@@ -230,6 +251,9 @@
     const $ = (id) => document.getElementById(id);
     const TEAM_RE = /^[0-9]{1,6}$/;
     const COLORS = ['red', 'blue'];
+    // Which way the robot's front should point in each colour's photo (so overlays can show the
+    // red and blue alliances facing each other). Change here to use a different convention.
+    const FACING = { red: 'right', blue: 'left' };
 
     let file = null;            // the photo chosen but not yet uploaded
     let previewUrl = null;
@@ -280,6 +304,7 @@
     function requiredColors() { return allianceMode ? COLORS : ['']; }
     function missingColors(team) { return requiredColors().filter((c) => !hasImage(team, c)); }
     function uploadColor() { return allianceMode ? chosenColor : ''; }
+    function arrowed(text, c) { return FACING[c] === 'left' ? '← ' + text : text + ' →'; }
 
     // ---- choosing the team
     function chooseTeam(n) {
@@ -361,6 +386,17 @@
         document.querySelectorAll('.color-btn').forEach((b) => {
             b.setAttribute('aria-checked', String(b.dataset.color === chosenColor));
         });
+        const facing = $('facing');
+        const badge = $('preview-facing');
+        const dir = FACING[chosenColor];
+        facing.hidden = badge.hidden = !(allianceMode && dir);
+        if (allianceMode && dir) {
+            facing.className = 'facing ' + chosenColor + ' ' + dir;
+            $('facing-text').textContent = 'Point the robot’s front to the ' + dir;
+            $('facing-sub').textContent = 'Red-sign photos face ' + FACING.red + ', blue-sign photos face ' + FACING.blue + '.';
+            badge.className = 'facing-badge ' + chosenColor;
+            badge.textContent = arrowed('Robot front this way', chosenColor);
+        }
         const n = normalizedTeam();
         const hint = $('color-hint');
         if (!allianceMode) { hint.textContent = ''; return; }
@@ -395,7 +431,7 @@
         if (allianceMode) {
             el.appendChild(document.createTextNode(' with '));
             const c = document.createElement('b');
-            c.textContent = chosenColor + ' signs';
+            c.textContent = chosenColor + ' signs, facing ' + FACING[chosenColor];
             c.style.color = chosenColor === 'red' ? 'var(--red)' : 'var(--blue)';
             el.appendChild(c);
         }
@@ -471,7 +507,8 @@
                 setColor(next, false);
                 colorPicked = false;
                 updateTeamUI();
-                setStatus(photoLabel(team, color) + ' uploaded and processing. Next: the same robot with ' + next + ' signs.', 'ok');
+                setStatus(photoLabel(team, color) + ' uploaded and processing. Next: the same robot with ' + next +
+                          ' signs, turned to face ' + FACING[next] + '.', 'ok');
             } else {
                 $('team').value = '';
                 setColor('', false);
@@ -592,7 +629,7 @@
         slot.appendChild(thumb);
         if (color) {
             const tag = document.createElement('span');
-            tag.className = 'tag'; tag.textContent = colorName(color);
+            tag.className = 'tag'; tag.textContent = arrowed(colorName(color), color);
             slot.appendChild(tag);
         }
         let badge = '';

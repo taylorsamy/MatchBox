@@ -98,7 +98,8 @@ Companion calls never delay scene switching or clipping: if Companion is unreach
 **Two photos per team (red and blue alliance signs).** Robots carry red or blue signs depending on their alliance in each match. Tick **Two photos per team** in the Photos tab to photograph every robot both ways, so an overlay can show the robot the way it looks in the current match.
 
 - The page asks which signs are on the robot, **Red signs** or **Blue signs**, and preselects the colour the team is still missing.
-- After uploading one colour it keeps the team selected and switches to the other: swap the signs and take the second photo.
+- The page also shows which way the robot should face: **red-sign photos with the robot's front pointing right, blue-sign photos pointing left**. This shows as a big arrow before you shoot, an arrow on the preview to check against, and a reminder when switching colours. The red and blue alliances then face each other in an overlay. The convention is the `FACING` constant at the top of the script in `web_photos/index.html`.
+- After uploading one colour it keeps the team selected and switches to the other: swap the signs, turn the robot around, and take the second photo.
 - A team counts as done once it has both. The gallery shows each team's red and blue photos side by side, and tapping a missing one starts that photo.
 
 MatchBox removes the background, drops stray objects that aren't part of the robot (like a loose ball on the floor), and fits the robot onto a fixed-size transparent canvas (1200 × 900 by default).
