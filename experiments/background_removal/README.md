@@ -16,6 +16,10 @@ python experiments/background_removal/benchmark.py \
     experiments/background_removal/data/synthetic  path/to/robot/photos
 
 # 3. Open experiments/background_removal/results/report.html
+
+# 4. Round 3: clean-up of BiRefNet cut-outs on event photos (people, controllers, chairs)
+python experiments/background_removal/cleanup.py --out results/cleanup path/to/event/photos/*.jpg
+# -> results/cleanup/sheet.jpg: photo | now | people removed | final (what MatchBox ships)
 ```
 
 Useful options:
@@ -63,6 +67,32 @@ The synthetic scenes are a structural stress test, not a substitute for real pho
 ## Findings
 
 Hardware: a 4-core x86 cloud VM, CPU only, onnxruntime 1.29 with 2 threads (MatchBox's setting). Timings and memory will differ on event laptops; compare methods relative to each other.
+
+### Round 3: event photos (24 photos of 11 robots, taken in the pits)
+
+Photos taken at a real event, with robots on pit tables and teams around them. BiRefNet-512 cut the robots themselves out well. But a salient-object model keeps *everything* that stands out, and **17 of 24 cut-outs had something besides the robot**:
+
+- people standing behind the robot (8 photos), hands on it, an arm holding a phone;
+- controllers, driver hubs and laptops on the table, often connected by cables;
+- chairs behind the robot, table legs, a whole table in wide shots.
+
+No ground truth again; judged by eye on contact sheets. The photos aren't in the repo. `cleanup.py` reproduces the comparison.
+
+What was tried:
+
+| Approach | Result |
+|---|---|
+| **People: YOLOX-S person boxes + U²-Net human segmentation** (whole photo, applied only inside person boxes that overlap the cut-out) | **Works.** Every person, hand and arm in the set was removed, and no robot was damaged. ~0.2 s + ~0.6 s. Both Apache-2.0 |
+| People: Segment Anything (ViT-B, quantized) prompted with the person box | **Rejected.** A person standing behind a robot has the robot inside their box, and SAM took large chunks of robots with them (8 of 24 robots damaged). 3–9 s per photo for the encoder |
+| People: U²-Net human segmentation on each person-box crop | Worse than the whole photo: blocky masks along the box edges |
+| Chairs: SAM with the chair box (+ a point on the backrest) | **Rejected.** YOLOX finds the chairs (0.6–0.9), but SAM's masks were robot parts below them |
+| Keep only the largest blob (+ pieces ≥25% of it within 1% of the diagonal) | **Works.** After removing people, every separate blob in all 24 photos was junk (controllers, driver hubs, table legs, cables), some as close as 0.7% of the diagonal. The old rule kept blobs overlapping the robot's bounding box |
+| Cutting thin bridges (morphological opening, 0.5–2% of the diagonal) to separate attached controllers | **Rejected.** At 2% it did separate some controllers, but also cut robot arms, signs and frame sections off |
+| SAM "robot gate": SAM on the robot's box, dilated, intersected with BiRefNet | **Rejected.** SAM segmented robots only partially |
+| Detecting accessories with COCO classes (remote, cell phone, mouse, laptop...) | Unreliable: YOLOX-S/M found about half the controllers, often as "mouse" or "sports ball". Not used |
+| **Second BiRefNet pass on a crop around the robot** (8% margin), limited to within 1% of the diagonal of the first result | **Works.** Sharper wires and perforated plates, and it dropped two chairs and a driver hub at the robot's edge. Without the limit it picked up extra cables. Doubles the time (~6 s → ~12 s on 2 threads) |
+
+Result (the `final` column, shipped in MatchBox): **12 of the 17 problem photos clean**. The rest have something *touching* the robot (a controller against a wheel, a driver hub stand, a chair right behind a clear panel) or are wide shots of the whole table. Nothing tried could tell those apart from the robot without hurting robots elsewhere, so MatchBox's photo page now tells photographers to clear the table and fill the frame. The 5 round-2 photos came out the same as before.
 
 ### Round 2: real robot photos (5 event photos) + synthetic scenes
 
@@ -130,6 +160,13 @@ Ruled out in round 1:
 - **More threads** don't change any masks; 4 threads instead of 2 is ~1.5× faster.
 
 ### Suggested next steps
+
+Rounds 1–2 led to MatchBox's `birefnet-512` default, U²-Net fallback and blob clean-up; round 3 to its people removal and second pass. Possible next steps:
+
+- **Manual touch-up**: an eraser on the photo page's viewer for what's left, so a photographer can fix a cut-out in seconds without a retake.
+- **A detector trained on FTC accessories** (controllers, driver hubs) would let them be removed even when touching the robot.
+
+Earlier suggestions (round 2):
 
 1. **Make `birefnet-512` MatchBox's default**, if a 941 MB one-time download and ~3.3 GB of RAM while processing are acceptable on event laptops. Run it with the arena off and keep U²-Net as the low-resource option. Since processing takes ~7 s, let the photographer move on to the next robot while a photo is processed, instead of waiting on the result screen.
 2. **Ship `--keep-main` style cleanup.** In MatchBox this needs either `opencv-python-headless` or a small connected-components pass on a downscaled mask.
