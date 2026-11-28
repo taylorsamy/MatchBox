@@ -162,6 +162,7 @@ class MatchBoxConfig:
         self.robot_photo_model: str = 'birefnet-512'  # 'birefnet-512' (best, ~3.3 GB RAM) or 'u2net' (fast, low memory)
         self.robot_photo_pin: str = ''  # if set, uploads must supply this PIN
         self.robot_photo_teams: str = ''  # optional "number name" per line; merged with the scoring system's list
+        self.robot_photo_alliance_colors: bool = False  # two photos per team: robot with red signs and with blue signs
 
 class MatchBoxCore:
     """Core MatchBox functionality combining OBS switching and video autosplitting"""
@@ -1547,6 +1548,7 @@ class MatchBoxGUI:
 
         # Robot photo settings
         self.photos_enabled_var: tk.BooleanVar = tk.BooleanVar(value=True)
+        self.photo_colors_var: tk.BooleanVar = tk.BooleanVar(value=False)
         self.photo_width_var: tk.IntVar = tk.IntVar()
         self.photo_height_var: tk.IntVar = tk.IntVar()
         self.photo_model_var: tk.StringVar = tk.StringVar()
@@ -1922,9 +1924,12 @@ class MatchBoxGUI:
         ttk.Label(photos_frame, text="Robot Photos", font=("", 12, "bold")).grid(
             row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 5))
 
-        ttk.Checkbutton(photos_frame, text="Enable robot photo page",
-                        variable=self.photos_enabled_var).grid(
-            row=1, column=0, columnspan=2, sticky=tk.W, pady=2)
+        checks = ttk.Frame(photos_frame, padding="0")
+        checks.grid(row=1, column=0, columnspan=2, sticky=tk.W, pady=2)
+        ttk.Checkbutton(checks, text="Enable robot photo page",
+                        variable=self.photos_enabled_var).pack(side=tk.LEFT)
+        ttk.Checkbutton(checks, text="Two photos per team (red and blue alliance signs)",
+                        variable=self.photo_colors_var).pack(side=tk.LEFT, padx=(20, 0))
 
         capture_url = f"http://{self.config.mdns_name}:{self.config.web_port}/photos/"
         ttk.Label(photos_frame, text=f"Open on a phone or tablet: {capture_url}", foreground="gray").grid(
@@ -1968,9 +1973,9 @@ class MatchBoxGUI:
 
         ttk.Label(photos_frame,
                   text="\n".join([
-                      "Photos are saved as robot_photos/processed/<team>.png in the event's clips folder (also served at",
-                      "/photos/img/processed/<team>.png for overlays) and are not uploaded by Sync. Without a PIN anyone on",
-                      "the network can upload. Use Reprocess to apply size/model changes to existing photos.",
+                      "Photos are saved as robot_photos/processed/<team>.png in the event's clips folder, or <team>-red.png and",
+                      "<team>-blue.png with two photos per team (also served at /photos/img/processed/... for overlays). They are",
+                      "not uploaded by Sync. Without a PIN anyone on the network can upload. Reprocess applies size/model changes.",
                   ]),
                   foreground="gray").grid(row=4, column=0, columnspan=2, sticky=tk.W, pady=(8, 0))
 
@@ -2093,6 +2098,7 @@ class MatchBoxGUI:
         self.config.companion_mappings = self.companion_mappings_text.get("1.0", "end-1c")
         # Robot photo settings
         self.config.robot_photos_enabled = self.photos_enabled_var.get()
+        self.config.robot_photo_alliance_colors = self.photo_colors_var.get()
         self.config.robot_photo_width = self._int_or(self.photo_width_var, 1200) or 1200
         self.config.robot_photo_height = self._int_or(self.photo_height_var, 900) or 900
         self.config.robot_photo_model = self.photo_model_var.get() or 'birefnet-512'
@@ -2141,6 +2147,7 @@ class MatchBoxGUI:
 
         # Load robot photo settings
         self.photos_enabled_var.set(config.robot_photos_enabled)
+        self.photo_colors_var.set(config.robot_photo_alliance_colors)
         self.photo_width_var.set(config.robot_photo_width)
         self.photo_height_var.set(config.robot_photo_height)
         self.photo_model_var.set(config.robot_photo_model)

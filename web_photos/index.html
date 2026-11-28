@@ -89,10 +89,32 @@
         }
         .chip span { font-weight: 400; color: var(--muted); margin-left: 4px; }
         .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; }
+        :root { --red: #e53935; --blue: #1e88e5; }
+        .colors { display: flex; gap: 10px; }
+        .color-btn {
+            flex: 1; min-height: 48px; border-radius: 10px; font: inherit; font-size: 16px; font-weight: 600; cursor: pointer;
+            background: var(--field); color: var(--text); border: 2px solid var(--border);
+        }
+        .color-btn.red[aria-checked="true"] { background: var(--red); border-color: var(--red); color: #fff; }
+        .color-btn.blue[aria-checked="true"] { background: var(--blue); border-color: var(--blue); color: #fff; }
+        .color-btn.red { border-color: color-mix(in srgb, var(--red) 55%, var(--border)); }
+        .color-btn.blue { border-color: color-mix(in srgb, var(--blue) 55%, var(--border)); }
+        .colors.invalid .color-btn { border-color: var(--err); }
+        .color-hint { min-height: 1.3em; margin: 6px 2px 0; font-size: 14px; color: var(--muted); }
+        .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-left: 5px; vertical-align: middle; }
+        .dot.red { background: var(--red); } .dot.blue { background: var(--blue); }
+        .grid.pairs { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
         .tile {
             position: relative; padding: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--field);
-            color: var(--text); cursor: pointer; overflow: hidden; text-align: center; font: inherit;
+            color: var(--text); overflow: hidden; text-align: center; font: inherit;
         }
+        .slots { display: flex; gap: 2px; }
+        .slot {
+            position: relative; flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit;
+            font: inherit; cursor: pointer; display: block;
+        }
+        .slot .tag { display: block; font-size: 11px; font-weight: 700; color: #fff; padding: 2px 0; letter-spacing: .02em; }
+        .slot.red .tag { background: var(--red); } .slot.blue .tag { background: var(--blue); }
         .tile .thumb {
             aspect-ratio: 4 / 3; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px;
             background-color: #cfcfcf;
@@ -104,7 +126,7 @@
         .tile img { width: 100%; height: 100%; object-fit: contain; display: block; }
         .tile .name { padding: 6px 6px 0; font-weight: 600; font-size: 14px; }
         .tile .sub { padding: 0 6px 6px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 1.6em; }
-        .tile .badge { position: absolute; top: 4px; right: 4px; font-size: 11px; padding: 2px 6px; border-radius: 10px; color: #000; background: var(--warn); }
+        .tile .badge { position: absolute; top: 4px; right: 4px; z-index: 1; font-size: 11px; padding: 2px 6px; border-radius: 10px; color: #000; background: var(--warn); }
         .tile .badge.err { background: var(--err); color: #fff; }
         .empty-note { color: var(--muted); margin: 0; }
         .viewer { position: fixed; inset: 0; background: rgba(0, 0, 0, .75); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
@@ -136,6 +158,14 @@
                    placeholder="e.g. 10298" aria-describedby="team-hint">
             <div id="suggest" class="suggest" hidden></div>
             <p id="team-hint" class="team-hint" aria-live="polite"></p>
+        </div>
+        <div class="row" id="color-row" hidden>
+            <span class="field" id="color-label" style="display:block;font-weight:600;margin:0 0 6px;">Alliance signs on the robot</span>
+            <div class="colors" id="colors" role="radiogroup" aria-labelledby="color-label">
+                <button type="button" class="color-btn red" data-color="red" role="radio" aria-checked="false">Red signs</button>
+                <button type="button" class="color-btn blue" data-color="blue" role="radio" aria-checked="false">Blue signs</button>
+            </div>
+            <p class="color-hint" id="color-hint" aria-live="polite"></p>
         </div>
         <div class="row" id="pin-row" hidden>
             <label class="field" for="pin">Upload PIN</label>
@@ -199,20 +229,24 @@
     'use strict';
     const $ = (id) => document.getElementById(id);
     const TEAM_RE = /^[0-9]{1,6}$/;
+    const COLORS = ['red', 'blue'];
 
     let file = null;            // the photo chosen but not yet uploaded
     let previewUrl = null;
     let uploading = false;
     let photoSettings = { enabled: true, pin_required: false, capabilities: {} };
-    let photos = [];            // latest list from the server
+    let photos = [];            // latest list from the server: one entry per photo (team + sign colour)
     let teams = {};             // event team list: number -> name
     let teamsKnown = false;     // is there an event team list at all?
     let teamsLoading = false;   // the scoring system's list is still being fetched (list may be partial)
-    const myUploads = {};       // team -> true for uploads from this page that are still processing
+    let allianceMode = false;   // two photos per team: red signs and blue signs
+    let chosenColor = '';       // '', 'red' or 'blue'
+    let colorPicked = false;    // the photographer chose the colour themselves (don't auto-switch it)
+    const myUploads = {};       // photo key -> {team, color} for this page's uploads still processing
     let photoTimer = null;
     let teamTimer = null;
     let toastTimer = null;
-    let viewerTeam = null;
+    let viewerKey = null;
 
     function store(key, value) { try { localStorage.setItem(key, value); } catch (e) { /* private mode */ } }
     function recall(key) { try { return localStorage.getItem(key) || ''; } catch (e) { return ''; } }
@@ -235,25 +269,45 @@
         const raw = $('team').value.trim();
         return TEAM_RE.test(raw) && parseInt(raw, 10) > 0 ? String(parseInt(raw, 10)) : null;
     }
+
+    // ---- photos: one per team, or per team and sign colour in alliance mode
+    function keyOf(team, color) { return color ? team + '-' + color : team; }
+    function colorName(c) { return c === 'red' ? 'Red' : c === 'blue' ? 'Blue' : ''; }
     function teamLabel(n) { return teams[n] ? n + ' · ' + teams[n] : 'Team ' + n; }
-    function photoFor(n) { return photos.find((p) => p.team === n); }
+    function photoLabel(team, color) { return teamLabel(team) + (color ? ' (' + color + ' signs)' : ''); }
+    function photoByKey(key) { return photos.find((p) => p.key === key); }
+    function hasImage(team, color) { const p = photoByKey(keyOf(team, color)); return !!(p && p.has_image); }
+    function requiredColors() { return allianceMode ? COLORS : ['']; }
+    function missingColors(team) { return requiredColors().filter((c) => !hasImage(team, c)); }
+    function uploadColor() { return allianceMode ? chosenColor : ''; }
 
     // ---- choosing the team
     function chooseTeam(n) {
         $('team').value = n;
         $('team').classList.remove('invalid');
+        colorPicked = false;
         updateTeamUI();
+    }
+
+    function slotSummary(n) {
+        if (!allianceMode) {
+            return hasImage(n, '') ? ' (already photographed; uploading replaces it)' : '';
+        }
+        const parts = COLORS.map((c) => colorName(c) + (hasImage(n, c) ? ' done' : ' needed'));
+        return ' · ' + parts.join(', ');
     }
 
     function updateTeamUI() {
         const n = normalizedTeam();
         const hint = $('team-hint');
         if (!n || !teamsKnown) {
-            hint.textContent = n && photoFor(n) && photoFor(n).has_image ? 'This team already has a photo; uploading replaces it.' : '';
+            let text = '';
+            if (n && !allianceMode && hasImage(n, '')) text = 'This team already has a photo; uploading replaces it.';
+            else if (n && allianceMode && COLORS.some((c) => hasImage(n, c))) text = slotSummary(n).replace(/^ · /, '');
+            hint.textContent = text;
             hint.className = 'team-hint';
         } else if (n in teams) {
-            const replacing = photoFor(n) && photoFor(n).has_image ? ' (already photographed; uploading replaces it)' : '';
-            hint.textContent = '✓ ' + (teams[n] || 'Registered at this event') + replacing;
+            hint.textContent = '✓ ' + (teams[n] || 'Registered at this event') + slotSummary(n);
             hint.className = 'team-hint ok';
         } else if (teamsLoading || Object.keys(teams).some((t) => t.startsWith(n))) {
             hint.textContent = '';  // still typing: the suggestions below the field cover it
@@ -262,7 +316,12 @@
             hint.textContent = "Not on this event's team list. Check the number.";
             hint.className = 'team-hint warn';
         }
+        if (n && allianceMode && !colorPicked) {
+            const miss = missingColors(n);
+            if (miss.length && !miss.includes(chosenColor)) setColor(miss[0], false);
+        }
         renderSuggestions();
+        updateColorUI();
         if (file) renderConfirm();
     }
 
@@ -288,6 +347,32 @@
         });
     }
 
+    // ---- choosing the sign colour (alliance mode)
+    function setColor(c, byUser) {
+        chosenColor = c;
+        if (byUser) colorPicked = true;
+        $('colors').classList.remove('invalid');
+        updateColorUI();
+        if (file) renderConfirm();
+    }
+
+    function updateColorUI() {
+        show('color-row', allianceMode);
+        document.querySelectorAll('.color-btn').forEach((b) => {
+            b.setAttribute('aria-checked', String(b.dataset.color === chosenColor));
+        });
+        const n = normalizedTeam();
+        const hint = $('color-hint');
+        if (!allianceMode) { hint.textContent = ''; return; }
+        if (n && chosenColor && hasImage(n, chosenColor)) {
+            hint.textContent = 'This replaces the team’s ' + chosenColor + '-sign photo.';
+        } else if (!chosenColor) {
+            hint.textContent = 'Which alliance signs does the robot have on right now?';
+        } else {
+            hint.textContent = '';
+        }
+    }
+
     function renderConfirm() {
         const n = normalizedTeam();
         const el = $('confirm');
@@ -297,11 +382,23 @@
             el.className = 'confirm status warn';
             return;
         }
+        if (allianceMode && !chosenColor) {
+            el.textContent = 'Choose red or blue signs above, then tap Upload.';
+            el.className = 'confirm status warn';
+            return;
+        }
         el.className = 'confirm';
         el.appendChild(document.createTextNode('Uploading as '));
         const b = document.createElement('b');
         b.textContent = teamLabel(n);
         el.appendChild(b);
+        if (allianceMode) {
+            el.appendChild(document.createTextNode(' with '));
+            const c = document.createElement('b');
+            c.textContent = chosenColor + ' signs';
+            c.style.color = chosenColor === 'red' ? 'var(--red)' : 'var(--blue)';
+            el.appendChild(c);
+        }
         if (teamsKnown && !teamsLoading && !(n in teams)) el.appendChild(document.createTextNode(" (not on this event's team list)"));
     }
 
@@ -322,6 +419,7 @@
         setStatus('');
         renderConfirm();
         if (!normalizedTeam()) $('team').classList.add('invalid');
+        if (allianceMode && !chosenColor) $('colors').classList.add('invalid');
     }
     function onFilePicked(event) {
         const f = event.target.files && event.target.files[0];
@@ -337,14 +435,20 @@
             setStatus('Enter the team number (digits only).', 'err');
             return;
         }
+        const color = uploadColor();
+        if (allianceMode && !color) {
+            $('colors').classList.add('invalid');
+            setStatus('Choose whether the robot has red or blue signs on.', 'err');
+            return;
+        }
         $('team').classList.remove('invalid');
         uploading = true;
         $('btn-upload').disabled = true; $('btn-cancel').disabled = true;
         show('step-progress', true); setProgress(0);
-        setStatus('Uploading photo for ' + teamLabel(team) + '…');
+        setStatus('Uploading photo for ' + photoLabel(team, color) + '…');
 
         const xhr = new XMLHttpRequest();
-        xhr.open('POST', 'api/upload?team=' + encodeURIComponent(team));
+        xhr.open('POST', 'api/upload?team=' + encodeURIComponent(team) + (color ? '&color=' + color : ''));
         if (photoSettings.pin_required) {
             const pin = $('pin').value;
             store('mb_photo_pin', pin);
@@ -359,11 +463,22 @@
             try { body = JSON.parse(xhr.responseText); } catch (e) { /* not JSON */ }
             if (xhr.status !== 202) { failUpload(body.error || ('Upload failed (HTTP ' + xhr.status + ')')); return; }
             uploading = false;
-            myUploads[team] = true;
+            myUploads[keyOf(team, color)] = { team: team, color: color };
             showPick();
-            $('team').value = '';
-            updateTeamUI();
-            setStatus(teamLabel(team) + ' uploaded and processing. Ready for the next robot.', 'ok');
+            // Same robot, other signs still needed? Keep the team and switch colour for the next shot.
+            const next = allianceMode && COLORS.find((c) => c !== color && !hasImage(team, c) && !myUploads[keyOf(team, c)]);
+            if (next) {
+                setColor(next, false);
+                colorPicked = false;
+                updateTeamUI();
+                setStatus(photoLabel(team, color) + ' uploaded and processing. Next: the same robot with ' + next + ' signs.', 'ok');
+            } else {
+                $('team').value = '';
+                setColor('', false);
+                colorPicked = false;
+                updateTeamUI();
+                setStatus(photoLabel(team, color) + ' uploaded and processing. Ready for the next robot.', 'ok');
+            }
             loadPhotos();
         };
         xhr.send(file);
@@ -377,16 +492,17 @@
 
     // ---- announce background results for this page's uploads
     function announceFinished() {
-        Object.keys(myUploads).forEach((team) => {
-            const p = photoFor(team);
+        Object.keys(myUploads).forEach((key) => {
+            const p = photoByKey(key);
             if (!p || p.state === 'queued' || p.state === 'processing') return;
-            delete myUploads[team];
+            const label = photoLabel(myUploads[key].team, myUploads[key].color);
+            delete myUploads[key];
             if (p.state === 'error') {
-                toast(teamLabel(team) + ': processing failed (' + (p.message || 'unknown error') + '). The original was saved.', 'err');
+                toast(label + ': processing failed (' + (p.message || 'unknown error') + '). The original was saved.', 'err');
             } else if (p.bg_removed === false) {
-                toast(teamLabel(team) + ' saved, but the background was NOT removed' + (p.message ? ': ' + p.message : '') + '.', 'warn');
+                toast(label + ' saved, but the background was NOT removed' + (p.message ? ': ' + p.message : '') + '.', 'warn');
             } else {
-                toast(teamLabel(team) + ' is ready. Tap it in the list to check it.');
+                toast(label + ' is ready. Tap it in the list to check it.');
             }
         });
     }
@@ -418,16 +534,16 @@
     function renderTodo() {
         const card = $('todo-card');
         if (!teamsKnown) { card.hidden = true; return; }
-        const done = new Set(photos.filter((p) => p.has_image).map((p) => p.team));
-        const missing = Object.keys(teams).filter((n) => !done.has(n)).sort((a, b) => a - b);
-        const total = Object.keys(teams).length;
+        const all = Object.keys(teams).sort((a, b) => a - b);
+        const missing = all.filter((n) => missingColors(n).length > 0);
         card.hidden = false;
-        $('todo-count').textContent = (total - missing.length) + ' of ' + total + ' done';
+        $('todo-count').textContent = (all.length - missing.length) + ' of ' + all.length + ' done';
         const box = $('todo');
         box.textContent = '';
         if (missing.length === 0) {
             const p = document.createElement('p');
-            p.className = 'empty-note'; p.textContent = 'Every team has a photo.';
+            p.className = 'empty-note';
+            p.textContent = allianceMode ? 'Every team has both photos.' : 'Every team has a photo.';
             box.appendChild(p);
             return;
         }
@@ -440,6 +556,15 @@
                 s.textContent = teams[n];
                 chip.appendChild(s);
             }
+            if (allianceMode) {
+                const need = missingColors(n);
+                chip.title = 'Needs ' + need.map((c) => c + ' signs').join(' and ');
+                need.forEach((c) => {
+                    const d = document.createElement('i');
+                    d.className = 'dot ' + c;
+                    chip.appendChild(d);
+                });
+            }
             chip.addEventListener('click', () => {
                 chooseTeam(n);
                 if (!file) showPick();
@@ -449,72 +574,103 @@
         });
     }
 
+    function slotButton(team, color, p) {
+        const slot = document.createElement('button');
+        slot.type = 'button';
+        slot.className = 'slot' + (color ? ' ' + color : '');
+        const thumb = document.createElement('div');
+        thumb.className = 'thumb';
+        if (p && p.has_image) {  // an earlier photo stays visible while a retake is processed
+            const img = document.createElement('img');
+            img.loading = 'lazy'; img.alt = '';
+            img.src = 'img/thumbs/' + p.key + '.png?v=' + Math.round((p.updated || 0) * 1000);
+            thumb.appendChild(img);
+        } else {
+            thumb.className += ' empty';
+            thumb.textContent = !p ? (colorName(color) || 'Photo') + ' needed' : p.state === 'error' ? 'Failed' : 'Working…';
+        }
+        slot.appendChild(thumb);
+        if (color) {
+            const tag = document.createElement('span');
+            tag.className = 'tag'; tag.textContent = colorName(color);
+            slot.appendChild(tag);
+        }
+        let badge = '';
+        if (p && p.state === 'error') badge = 'failed';
+        else if (p && (p.state === 'queued' || p.state === 'processing')) badge = 'processing';
+        else if (p && p.bg_removed === false) badge = 'no cut-out';
+        if (badge) {
+            const b = document.createElement('span');
+            b.className = 'badge' + (p.state === 'error' ? ' err' : '');
+            b.textContent = badge;
+            slot.appendChild(b);
+        }
+        if (p) {
+            slot.setAttribute('aria-label', 'View ' + photoLabel(team, color));
+            slot.addEventListener('click', () => openViewer(p.key));
+        } else {
+            slot.setAttribute('aria-label', 'Photograph ' + photoLabel(team, color));
+            slot.addEventListener('click', () => {
+                chooseTeam(team);
+                if (color) setColor(color, true);
+                if (!file) showPick();
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+            });
+        }
+        return slot;
+    }
+
     function renderGallery() {
         const grid = $('gallery');
         grid.textContent = '';
-        $('gallery-empty').hidden = photos.length > 0;
-        const done = photos.filter((p) => p.has_image).length;
-        $('count').textContent = photos.length ? done + ' team' + (done === 1 ? '' : 's') : '';
-        photos.forEach((p) => {
-            const tile = document.createElement('button');
-            tile.type = 'button'; tile.className = 'tile';
-            tile.setAttribute('aria-label', 'View ' + teamLabel(p.team));
-
-            const thumb = document.createElement('div');
-            thumb.className = 'thumb';
-            if (p.has_image) {  // an earlier photo stays visible while a retake is processed
-                const img = document.createElement('img');
-                img.loading = 'lazy'; img.alt = '';
-                img.src = 'img/thumbs/' + p.team + '.png?v=' + Math.round((p.updated || 0) * 1000);
-                thumb.appendChild(img);
-            } else {
-                thumb.className += ' empty';
-                thumb.textContent = p.state === 'error' ? 'Failed' : 'Working…';
-            }
-            tile.appendChild(thumb);
-
+        grid.classList.toggle('pairs', allianceMode);
+        const teamOrder = [];
+        photos.forEach((p) => { if (!teamOrder.includes(p.team)) teamOrder.push(p.team); });
+        $('gallery-empty').hidden = teamOrder.length > 0;
+        const ready = photos.filter((p) => p.has_image).length;
+        $('count').textContent = ready ? ready + ' photo' + (ready === 1 ? '' : 's') : '';
+        teamOrder.forEach((team) => {
+            const tile = document.createElement('div');
+            tile.className = 'tile';
+            const slots = document.createElement('div');
+            slots.className = 'slots';
+            const colors = requiredColors().slice();
+            photos.filter((p) => p.team === team).forEach((p) => { if (!colors.includes(p.color)) colors.push(p.color); });
+            colors.sort((a, b) => ['', 'red', 'blue'].indexOf(a) - ['', 'red', 'blue'].indexOf(b));
+            colors.forEach((c) => slots.appendChild(slotButton(team, c, photoByKey(keyOf(team, c)))));
+            tile.appendChild(slots);
             const name = document.createElement('div');
-            name.className = 'name'; name.textContent = p.team;
+            name.className = 'name'; name.textContent = team;
             tile.appendChild(name);
             const sub = document.createElement('div');
-            sub.className = 'sub'; sub.textContent = teams[p.team] || p.name || '';
+            const any = photos.find((p) => p.team === team);
+            sub.className = 'sub'; sub.textContent = teams[team] || (any && any.name) || '';
             tile.appendChild(sub);
-
-            let badge = '';
-            if (p.state === 'error') badge = 'failed';
-            else if (p.state === 'queued' || p.state === 'processing') badge = 'processing';
-            else if (p.bg_removed === false) badge = 'no cut-out';
-            if (badge) {
-                const b = document.createElement('span');
-                b.className = 'badge' + (p.state === 'error' ? ' err' : '');
-                b.textContent = badge;
-                tile.appendChild(b);
-            }
-            tile.addEventListener('click', () => openViewer(p.team));
             grid.appendChild(tile);
         });
     }
 
     // ---- full-size viewer
-    function openViewer(team) {
-        const p = photoFor(team);
+    function openViewer(key) {
+        const p = photoByKey(key);
         if (!p) return;
-        viewerTeam = team;
-        $('viewer-title').textContent = teamLabel(team);
+        viewerKey = key;
+        $('viewer-title').textContent = photoLabel(p.team, p.color);
         const img = $('viewer-img');
         img.hidden = !p.has_image;
-        if (p.has_image) img.src = 'img/processed/' + team + '.png?v=' + Math.round((p.updated || 0) * 1000);
-        img.alt = 'Processed photo of ' + teamLabel(team);
+        if (p.has_image) img.src = 'img/processed/' + p.key + '.png?v=' + Math.round((p.updated || 0) * 1000);
+        img.alt = 'Processed photo of ' + photoLabel(p.team, p.color);
         let text = '', kind = '';
         if (p.state === 'queued' || p.state === 'processing') { text = 'A new photo is still processing…'; }
         else if (p.state === 'error') { text = 'Processing failed: ' + (p.message || 'unknown error'); kind = 'err'; }
         else if (p.bg_removed === false) { text = 'Background not removed' + (p.message ? ': ' + p.message : '') + '.'; kind = 'warn'; }
         $('viewer-status').textContent = text;
         $('viewer-status').className = 'status' + (kind ? ' ' + kind : '');
+        $('viewer-retake').textContent = p.color ? 'Retake ' + p.color + '-sign photo' : 'Retake this team';
         $('viewer').hidden = false;
         $('viewer-close').focus();
     }
-    function closeViewer() { $('viewer').hidden = true; viewerTeam = null; }
+    function closeViewer() { $('viewer').hidden = true; viewerKey = null; }
 
     // ---- data loading
     function schedulePhotos() {
@@ -535,10 +691,12 @@
             if (!res.ok) throw new Error('HTTP ' + res.status);
             photoSettings = await res.json();
             photos = photoSettings.photos || [];
+            allianceMode = !!photoSettings.alliance_colors;
+            if (!allianceMode) chosenColor = '';
             $('event').textContent = photoSettings.event_code || '';
             renderBanner(); renderGallery(); renderTodo(); updateTeamUI();
             announceFinished();
-            if (viewerTeam && photoFor(viewerTeam)) openViewer(viewerTeam);
+            if (viewerKey && photoByKey(viewerKey)) openViewer(viewerKey);
         } catch (e) {
             const el = $('banner');
             el.hidden = false; el.className = 'banner err';
@@ -577,14 +735,19 @@
         el.classList.remove('invalid');
         updateTeamUI();
     });
+    document.querySelectorAll('.color-btn').forEach((b) => {
+        b.addEventListener('click', () => setColor(b.dataset.color, true));
+    });
     $('viewer-close').addEventListener('click', closeViewer);
     $('viewer').addEventListener('click', (e) => { if (e.target === $('viewer')) closeViewer(); });
     $('viewer-retake').addEventListener('click', () => {
-        const team = viewerTeam;
+        const p = viewerKey && photoByKey(viewerKey);
         closeViewer();
-        if (team) chooseTeam(team);
+        if (!p) return;
+        chooseTeam(p.team);
+        if (p.color) setColor(p.color, true);
         showPick();
-        setStatus('Retaking ' + teamLabel(team) + ': take the new photo.', '');
+        setStatus('Retaking ' + photoLabel(p.team, p.color) + ': take the new photo.', '');
         window.scrollTo({ top: 0, behavior: 'smooth' });
     });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('viewer').hidden) closeViewer(); });

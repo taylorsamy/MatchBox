@@ -272,6 +272,11 @@
             </label>
         </div>
         <div class="form-row">
+            <label for="cfg-photo-colors">
+                <input type="checkbox" id="cfg-photo-colors"> Two photos per team: one with red alliance signs, one with blue
+            </label>
+        </div>
+        <div class="form-row">
             <label>Capture page</label>
             <span id="photos-url"></span>
         </div>
@@ -305,7 +310,7 @@
 
     <div class="form-section">
         <h2>Using the Photos</h2>
-        <p class="form-hint" style="margin-left:0; font-size:13px;">Each processed photo is named after its team number: <code>robot_photos/processed/&lt;team&gt;.png</code> in the event's clips folder, also served at <span id="photos-overlay-url"><code>/photos/img/processed/&lt;team&gt;.png</code></span>. A JSON list of all photos (team, name, url) is at <code>/photos/api/photos</code>. Photos are not uploaded by Sync.</p>
+        <p class="form-hint" style="margin-left:0; font-size:13px;">Each processed photo is named after its team number: <code>robot_photos/processed/&lt;team&gt;.png</code> in the event's clips folder, or <code>&lt;team&gt;-red.png</code> and <code>&lt;team&gt;-blue.png</code> with two photos per team. They are also served at <span id="photos-overlay-url"><code>/photos/img/processed/&lt;team&gt;-red.png</code></span> (and so on). A JSON list of all photos (team, colour, name, url) is at <code>/photos/api/photos</code>. Photos are not uploaded by Sync.</p>
     </div>
 
     <div class="form-section">

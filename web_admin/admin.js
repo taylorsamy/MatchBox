@@ -272,6 +272,7 @@ function populateConfigForm(cfg) {
 
     // Robot photos
     setChecked('cfg-photos-enabled', cfg.robot_photos_enabled !== false);
+    setChecked('cfg-photo-colors', cfg.robot_photo_alliance_colors === true);
     setVal('cfg-photo-width', cfg.robot_photo_width);
     setVal('cfg-photo-height', cfg.robot_photo_height);
     setVal('cfg-photo-model', cfg.robot_photo_model === 'u2net' ? 'u2net' : 'birefnet-512');
@@ -313,6 +314,7 @@ function getConfigFromForm() {
         companion_set_variables: getChecked('cfg-companion-variables', true),
         companion_mappings: getVal('cfg-companion-mappings'),
         robot_photos_enabled: getChecked('cfg-photos-enabled', true),
+        robot_photo_alliance_colors: getChecked('cfg-photo-colors', false),
         robot_photo_width: parseInt(getVal('cfg-photo-width')) || 1200,
         robot_photo_height: parseInt(getVal('cfg-photo-height')) || 900,
         robot_photo_model: getVal('cfg-photo-model') || 'birefnet-512',
@@ -500,9 +502,9 @@ function renderPhotos(data) {
             const img = document.createElement('img');
             img.loading = 'lazy';
             img.alt = 'Team ' + photo.team;
-            img.src = `${prefix}/photos/img/thumbs/${photo.team}.png?v=${Math.round((photo.updated || 0) * 1000)}`;
+            img.src = `${prefix}/photos/img/thumbs/${photo.key}.png?v=${Math.round((photo.updated || 0) * 1000)}`;
             const link = document.createElement('a');
-            link.href = `${prefix}/photos/img/processed/${photo.team}.png`;
+            link.href = `${prefix}/photos/img/processed/${photo.key}.png`;
             link.target = '_blank';
             link.style.display = 'contents';
             link.appendChild(img);
@@ -515,7 +517,7 @@ function renderPhotos(data) {
 
         const name = document.createElement('div');
         name.className = 'name';
-        name.textContent = 'Team ' + photo.team + (photo.name ? ' \u00b7 ' + photo.name : '');
+        name.textContent = 'Team ' + photo.team + (photo.name ? ' \u00b7 ' + photo.name : '') + (photo.color ? ` (${photo.color} signs)` : '');
         tile.appendChild(name);
 
         const badgeText = photo.state === 'error' ? 'failed'
