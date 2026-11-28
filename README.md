@@ -92,7 +92,7 @@ Companion calls never delay scene switching or clipping: if Companion is unreach
 1. Optionally list the event's teams in the **Photos** tab (one per line: `number name`; text pasted from a spreadsheet works). MatchBox also tries to read the team list from the scoring system, and merges the two.
 2. On a phone or tablet on the event network, open `http://ftcvideo.local/photos/` (or `http://[computer-ip]/photos/`).
 3. Pick the team: type the number (matching teams and their names are suggested), or tap it under **Still to photograph**. The page shows the team's name to confirm, and warns if the number isn't on the event's list.
-4. Tap **Take photo**, check the preview (it says which team it will be saved as), and tap **Upload**. You can photograph the next robot straight away: processing happens in the background, and the page tells you when each photo is ready.
+4. Tap **Take photo**, check the preview (it says which team it will be saved as), and tap **Upload**. For a clean cut-out, move controllers, driver hubs, laptops and chairs away from the robot, and fill the frame with it (the page shows these tips too). You can photograph the next robot straight away: processing happens in the background, and the page tells you when each photo is ready.
 5. Tap a photo under **Photographed teams** to see it full size, or to retake it.
 
 **Two photos per team (red and blue alliance signs).** Robots carry red or blue signs depending on their alliance in each match. Tick **Two photos per team** in the Photos tab to photograph every robot both ways, so an overlay can show the robot the way it looks in the current match.
@@ -112,14 +112,23 @@ MatchBox removes the background, drops stray objects that aren't part of the rob
 - A retake replaces the team's file, so an overlay pointing at a team always shows the latest photo.
 - Photos are not uploaded by Sync.
 
+**How the background is removed.** A background removal model cuts out everything that stands out in the photo, which at an event is often more than the robot. MatchBox then cleans that up:
+
+1. **People are removed**: team members behind the robot, hands on it, an arm holding a phone. A person detector finds them and a person segmentation model outlines them.
+2. **Only the robot is kept**: anything not touching it is dropped (controllers and driver hubs on the table, table legs, cables).
+3. **A closer second look**: the model runs again on a crop around the robot, for sharper detail (wires, perforated plates). It can only refine what the first pass kept, so nothing that was removed comes back.
+
+Things touching the robot (a controller against a wheel, a chair right behind it) can't be told apart from it, so clear them away before taking the photo.
+
 **Background removal models** (Photos tab), chosen by comparing methods on real event photos (see `experiments/background_removal/`):
 
-- **BiRefNet 512 px** (default): the best cut-outs, with clean open frames and solid robots. It is a 941 MB one-time download, uses about 3.3 GB of RAM while processing, and takes ~7 s per photo on 2 CPU threads. The model is released after 10 idle minutes.
-- **U²-Net**: a 176 MB download, about 1 GB of RAM, and under a second per photo, but it tends to fill in open robot frames with floor. Use it on low-memory computers.
+- **BiRefNet 512 px** (default): the best cut-outs, with clean open frames and solid robots. It is a 941 MB one-time download, uses about 3.3 GB of RAM while processing, and takes ~14 s per photo on 2 CPU threads (two passes). The models are released after 10 idle minutes.
+- **U²-Net**: a 176 MB download, about 1 GB of RAM, and a couple of seconds per photo, but it tends to fill in open robot frames with floor. Use it on low-memory computers.
+- Removing people uses two more models with either choice: YOLOX-S (36 MB) and U²-Net human segmentation (176 MB).
 
 Notes:
 
-- **Download the model before the event.** It is downloaded the first time it's needed and stored in `~/.u2net` (set `U2NET_HOME` to change this). Use **Download model now** in the Photos tab while you have good internet. Without the model, or without the `onnxruntime` package, photos are still saved and resized, just without the cut-out. They're marked "no cut-out" so you can **Reprocess all photos** later.
+- **Download the models before the event.** They are downloaded the first time they're needed and stored in `~/.u2net` (set `U2NET_HOME` to change this). Use **Download model now** in the Photos tab while you have good internet. Without the model, or without the `onnxruntime` package, photos are still saved and resized, just without the cut-out. They're marked "no cut-out" so you can **Reprocess all photos** later. Without the two people models, cut-outs still happen but people stay in; the Photos tab says so.
 - Anyone on the network can open the page. Set an **Upload PIN** in the Photos tab to require one for uploads.
 - Processing uses at most two CPU threads and handles one photo at a time, so it won't starve OBS on the same computer.
 - Photo capture is meant for the local network. Uploads can't go through the Remote Access relay, which limits request sizes to about 1 MB.
@@ -154,6 +163,8 @@ Notes:
 - No cut-out / "no cut-out" badge: see the Photos tab for why (usually the model has not been downloaded yet), then **Reprocess all photos**
 - No team list on the photo page: check the scoring system host and event code, or list the teams in the Photos tab. The tab shows where the list came from, or why the scoring system's list couldn't be read
 - Two robots in one photo: background removal keeps both. Retake with only the team's robot in frame
+- A controller, driver hub or chair is still in the cut-out: it was touching the robot (or right behind it). Move it away and retake
+- People are still in the cut-outs: the Photos tab says whether the people-removal models are downloaded, or why they can't be used
 - Processing is slow or the computer runs out of memory: switch the model to U²-Net in the Photos tab
 - Can't open the page from a phone: use the computer's IP address instead of `ftcvideo.local` (some phones don't resolve `.local` names)
 

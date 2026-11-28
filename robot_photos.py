@@ -8,9 +8,17 @@ Each upload is stored untouched, then a background worker:
 2. removes the background with a segmentation model (BiRefNet by default, U²-Net as the
    low-resource option) run directly through ``onnxruntime`` - no ``rembg`` dependency,
    so the standalone builds stay small (see experiments/background_removal for the comparison),
-3. drops stray blobs that are separate from the robot (a loose ball on the floor),
-4. crops to the robot and fits it onto a fixed-size transparent canvas, so every
+3. removes people (team members behind the robot, hands on it): a person detector (YOLOX-S)
+   finds them and a person segmentation model (U²-Net human) outlines them,
+4. keeps only the robot: blobs separate from it (controllers, driver hubs, table legs) go,
+5. runs the model again on a crop around the robot, for sharper detail, limited to near the
+   first result so the closer look can't bring back what was removed,
+6. crops to the robot and fits it onto a fixed-size transparent canvas, so every
    processed photo has identical dimensions.
+
+The salient-object models keep anything that stands out, not just the robot; steps 3-5 come
+from testing on real event photos, where 17 of 24 cut-outs had people, controllers, driver
+hubs or chairs in them (experiments/background_removal, round 3).
 
 Processed photos are named after the team number (``processed/<team>.png``), ready for overlays.
 With the "two photos per team" option, each team also gets ``<team>-red.png`` and
@@ -18,7 +26,8 @@ With the "two photos per team" option, each team also gets ``<team>-red.png`` an
 
 Pillow, numpy and onnxruntime are imported lazily.  If they (or the model) are
 unavailable the photo is still resized onto the canvas, just without the cut-out,
-and the result is flagged so the operator can reprocess it later.
+and the result is flagged so the operator can reprocess it later.  Without the two
+people models, cut-outs still happen, just without step 3.
 """
 
 from __future__ import annotations
@@ -27,6 +36,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -39,6 +49,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable, cast
 
 if TYPE_CHECKING:
+    import numpy as np
     import numpy.typing as npt
     from PIL import Image
     from matchbox import MatchBoxConfig
@@ -60,6 +71,17 @@ MODEL_RETRY_SECONDS = 300.0  # don't hammer a failing download on every upload
 IDLE_UNLOAD_SECONDS = 600.0  # release the model's memory after this long without photos
 MIN_CANVAS = 200
 MAX_CANVAS = 4000
+
+# Clean-up of the cut-out (tuned on real event photos, experiments/background_removal round 3)
+PERSON_MIN_SCORE = 0.3  # detector confidence (objectness x P(person)) to count as a person
+PERSON_BOX_GROW = 0.05  # people are only removed inside their detection box, grown by this much
+PERSON_MIN_OVERLAP = 0.03  # ...and only if the cut-out covers at least this share of the box
+PERSON_SOLID = (0.3, 0.7)  # person segmentation scores ramp from "keep" to "remove" over this range
+ZOOM_PAD = 0.08  # margin around the robot for the closer second look (share of its longest side)
+ZOOM_MAX_AREA = 0.9  # skip the second look when the robot plus margin already fills the photo
+NEAR_SHARE = 0.01  # the second look may only add pixels this close to the first (share of the diagonal)
+MAIN_MIN_SHARE = 0.25  # a separate blob stays only if it is this big compared to the robot...
+MAIN_MAX_GAP = 0.01  # ...and this close to it (share of the diagonal)
 
 PHOTO_DIRNAME = "robot_photos"
 
@@ -116,6 +138,29 @@ MODEL_SPECS: dict[str, ModelSpec] = {
     ),
 }
 DEFAULT_MODEL = "birefnet-512"
+
+# Helpers for removing people, used with either model.  Both are Apache-2.0.
+HELPER_SPECS: dict[str, ModelSpec] = {
+    # COCO object detector; only its "person" class is used.  ~0.2 s per photo.
+    "yolox-s": ModelSpec(
+        label="YOLOX-S person detector (36 MB download)",
+        filename="yolox_s.onnx",
+        url="https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx",
+        sha256="c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063",
+        size=35_858_002,
+        input_size=640,
+    ),
+    # Segments people only, so it outlines a person behind a robot without taking the robot.  ~0.6 s.
+    "u2net-human": ModelSpec(
+        label="U²-Net human segmentation (176 MB download)",
+        filename="u2net_human_seg.onnx",
+        url=_REMBG_RELEASE + "u2net_human_seg.onnx",
+        sha256="01eb6a29a5c4d8edb30b56adad9bb3a2a0535338e480724a213e0acfd2d1c73c",
+        size=175_997_641,
+        input_size=320,
+    ),
+}
+PEOPLE_MODELS: tuple[str, ...] = ("yolox-s", "u2net-human")
 
 
 class PhotoRejected(ValueError):
@@ -219,14 +264,30 @@ def fit_to_canvas(cutout: Image.Image, size: tuple[int, int]) -> Image.Image:
     return canvas
 
 
-def keep_main_subject(mask: Image.Image, min_share: float = 0.15) -> Image.Image:
-    """Drop blobs that are separate from, and much smaller than, the main subject.
+def grow_mask(solid: npt.NDArray[np.bool_], radius: int) -> npt.NDArray[np.bool_]:
+    """Dilate a boolean mask by ``radius`` pixels (square neighbourhood, separable running max)."""
+    out = solid.copy()
+    for axis in (0, 1):
+        src = out.copy()
+        for k in range(1, radius + 1):
+            if axis == 0:
+                out[k:] |= src[:-k]
+                out[:-k] |= src[k:]
+            else:
+                out[:, k:] |= src[:, :-k]
+                out[:, :-k] |= src[:, k:]
+    return out
 
-    Removes things like a loose ball on the floor next to the robot, which would otherwise
-    widen the crop and shrink the robot on the canvas.  A blob survives if it is the largest,
-    overlaps the largest blob's bounding box, or is at least ``min_share`` of its area, so
-    robot parts that came out disconnected are kept.  No OpenCV: connected components are
-    found from per-row runs of a downscaled copy of the mask.
+
+def keep_main_subject(mask: Image.Image, min_share: float = MAIN_MIN_SHARE, max_gap: float = MAIN_MAX_GAP) -> Image.Image:
+    """Keep the robot (the largest blob) and drop everything separate from it.
+
+    On real event photos every separate blob was something else: a controller or driver hub
+    on the table, a table leg, a cable, a ball.  They would also widen the crop and shrink the
+    robot on the canvas.  A separate blob survives only if it is at least ``min_share`` of the
+    robot's area and within ``max_gap`` (share of the image diagonal) of it, i.e. a big piece
+    of the robot that came out disconnected.  No OpenCV: connected components are found from
+    per-row runs of a downscaled copy of the mask.
     """
     import numpy as np
     from PIL import Image, ImageFilter
@@ -276,26 +337,27 @@ def keep_main_subject(mask: Image.Image, min_share: float = 0.15) -> Image.Image
             else:
                 j += 1
 
-    # 3. Area and bounding box per blob
+    # 3. Area per blob
     area: dict[int, int] = {}
-    box: dict[int, list[int]] = {}  # x0, y0, x1, y1 (exclusive)
     for i in range(count):
         root = find(i)
         area[root] = area.get(root, 0) + run_end[i] - run_start[i]
-        b = box.get(root)
-        if b is None:
-            box[root] = [run_start[i], run_row[i], run_end[i], run_row[i] + 1]
-        else:
-            b[0], b[1] = min(b[0], run_start[i]), min(b[1], run_row[i])
-            b[2], b[3] = max(b[2], run_end[i]), max(b[3], run_row[i] + 1)
     if len(area) <= 1:
         return mask
     main = max(area, key=lambda k: area[k])
-    mx0, my0, mx1, my1 = box[main]
-    keep = {
-        root for root, (x0, y0, x1, y1) in box.items()
-        if root == main or (x0 < mx1 and mx0 < x1 and y0 < my1 and my0 < y1) or area[root] >= min_share * area[main]
-    }
+    keep = {main}
+    big = {root for root in area if root != main and area[root] >= min_share * area[main]}
+    if big:
+        # Blobs within max_gap of the main blob: paint it, grow it, test each big blob's runs against that
+        main_img = np.zeros((h, w), dtype=np.bool_)
+        for i in range(count):
+            if find(i) == main:
+                main_img[run_row[i], run_start[i]:run_end[i]] = True
+        near = grow_mask(main_img, max(1, round(max_gap * math.hypot(w, h))))
+        for i in range(count):
+            root = find(i)
+            if root in big and root not in keep and bool(near[run_row[i], run_start[i]:run_end[i]].any()):
+                keep.add(root)
     if len(keep) == len(area):
         return mask
 
@@ -310,6 +372,70 @@ def keep_main_subject(mask: Image.Image, min_share: float = 0.15) -> Image.Image
     return Image.fromarray(cleaned)
 
 
+def solid_share(mask: Image.Image) -> float:
+    """Share of the mask that is mostly opaque."""
+    histogram = mask.histogram()
+    return sum(histogram[128:]) / max(1, mask.width * mask.height)
+
+
+def zoom_box(mask: Image.Image) -> tuple[int, int, int, int] | None:
+    """Region for a closer second look at the robot: its bounding box plus a margin.
+
+    None when there is nothing there, or when the robot already fills the photo (the
+    model would see the same picture again)."""
+    bbox = mask.point([255 if v > 127 else 0 for v in range(256)]).getbbox()
+    if bbox is None:
+        return None
+    x0, y0, x1, y1 = bbox
+    pad = ZOOM_PAD * max(x1 - x0, y1 - y0)
+    left, top = max(0, int(x0 - pad)), max(0, int(y0 - pad))
+    right, bottom = min(mask.width, int(x1 + pad)), min(mask.height, int(y1 + pad))
+    if (right - left) * (bottom - top) > ZOOM_MAX_AREA * mask.width * mask.height:
+        return None
+    return left, top, right, bottom
+
+
+def limit_to_near(mask: Image.Image, reference: Image.Image, share: float = NEAR_SHARE) -> Image.Image:
+    """Zero ``mask`` wherever it is further than ``share`` of the diagonal from ``reference``'s subject."""
+    import numpy as np
+    from PIL import Image
+
+    small = reference.copy()
+    small.thumbnail((1024, 1024), Image.Resampling.BILINEAR)
+    solid = np.asarray(small, dtype=np.uint8) > 127
+    near = grow_mask(solid, max(1, round(share * math.hypot(small.width, small.height))))
+    near_img = Image.fromarray(near.astype(np.uint8) * 255).resize(mask.size, Image.Resampling.NEAREST)
+    return Image.fromarray(np.minimum(np.asarray(mask, dtype=np.uint8), np.asarray(near_img, dtype=np.uint8)))
+
+
+def remove_people(mask: Image.Image, people: npt.NDArray[np.float32]) -> Image.Image:
+    """Fade the mask out where ``people`` (0..1, same size) says there is a person."""
+    import numpy as np
+    from PIL import Image
+
+    kept = np.asarray(mask, dtype=np.float32) * (1.0 - people)
+    return Image.fromarray(np.clip(kept + 0.5, 0, 255).astype(np.uint8))
+
+
+def _non_max_suppression(
+    boxes: list[tuple[float, float, float, float]], scores: list[float], max_overlap: float = 0.45
+) -> list[tuple[float, float, float, float]]:
+    """Best-scoring boxes first, dropping any that overlap a kept box by more than ``max_overlap`` IoU."""
+
+    def area(b: tuple[float, float, float, float]) -> float:
+        return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+
+    kept: list[tuple[float, float, float, float]] = []
+    for _score, box in sorted(zip(scores, boxes), key=lambda pair: -pair[0]):
+        for other in kept:
+            inter = max(0.0, min(box[2], other[2]) - max(box[0], other[0])) * max(0.0, min(box[3], other[3]) - max(box[1], other[1]))
+            if inter / (area(box) + area(other) - inter + 1e-9) > max_overlap:
+                break
+        else:
+            kept.append(box)
+    return kept
+
+
 def _save_png_atomic(img: Image.Image, dest: Path) -> None:
     tmp = dest.with_name(dest.name + ".tmp")
     img.save(tmp, format="PNG")
@@ -320,7 +446,8 @@ def _save_png_atomic(img: Image.Image, dest: Path) -> None:
 
 
 class BackgroundRemover:
-    """Salient-object segmentation (BiRefNet / U²-Net) through onnxruntime, with lazy model download."""
+    """Salient-object segmentation (BiRefNet / U²-Net) and people removal through onnxruntime,
+    with lazy model download.  ``model`` arguments name a MODEL_SPECS or HELPER_SPECS entry."""
 
     def __init__(self) -> None:
         self._lock: threading.Lock = threading.Lock()
@@ -341,29 +468,46 @@ class BackgroundRemover:
             return failure[1]
         return None
 
+    def people_ready(self) -> bool:
+        return all(self.model_ready(name) for name in PEOPLE_MODELS)
+
+    def people_error(self) -> str | None:
+        """Why people can't be removed right now (a recent download or load failure), if so."""
+        for name in PEOPLE_MODELS:
+            error = self.last_error(name)
+            if error:
+                return error
+        return None
+
     @staticmethod
-    def _spec(model: str) -> ModelSpec:
-        return MODEL_SPECS.get(model) or MODEL_SPECS[DEFAULT_MODEL]
+    def _name(model: str) -> str:
+        return model if model in MODEL_SPECS or model in HELPER_SPECS else DEFAULT_MODEL
+
+    @classmethod
+    def _spec(cls, model: str) -> ModelSpec:
+        name = cls._name(model)
+        return MODEL_SPECS.get(name) or HELPER_SPECS[name]
 
     def unload(self) -> None:
         """Release loaded models (they are reloaded on the next photo)."""
         with self._lock:
             if self._sessions:
                 self._sessions.clear()
-                logger.info("📷 Released the background removal model after a quiet period")
+                logger.info("📷 Released the robot photo models after a quiet period")
 
     def warm_up(self, model: str, allow_download: bool) -> None:
-        """Load the model so the first photo isn't slow.  Never raises."""
-        try:
-            if allow_download or self.model_ready(model):
-                _ = self._get_session(model, allow_download=allow_download)
-        except BackgroundRemovalUnavailable as e:
-            logger.warning(f"📷 Robot photo background removal unavailable: {e}")
+        """Load the model and the people models so the first photo isn't slow.  Never raises."""
+        for name in (model, *PEOPLE_MODELS):
+            try:
+                if allow_download or self.model_ready(name):
+                    _ = self._get_session(name, allow_download=allow_download)
+            except BackgroundRemovalUnavailable as e:
+                what = "background removal" if name == model else "removing people from photos"
+                logger.warning(f"📷 Robot photo {what} unavailable: {e}")
 
     def _get_session(self, model: str, allow_download: bool = True) -> object:
         with self._lock:
-            if model not in MODEL_SPECS:
-                model = DEFAULT_MODEL
+            model = self._name(model)
             session = self._sessions.get(model)
             if session is not None:
                 return session
@@ -411,12 +555,12 @@ class BackgroundRemover:
             except OSError:
                 pass
             raise BackgroundRemovalUnavailable(f"Could not load model {spec.filename}: {e}") from e
-        logger.info(f"📷 Loaded background removal model: {path}")
+        logger.info(f"📷 Loaded robot photo model: {path}")
         return session
 
     @staticmethod
     def _download(spec: ModelSpec, dest: Path) -> None:
-        logger.info(f"📷 Downloading background removal model {spec.filename} ({spec.size // (1024 * 1024)} MB)...")
+        logger.info(f"📷 Downloading robot photo model {spec.filename} ({spec.size // (1024 * 1024)} MB)...")
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(dest.name + ".partial")
         digest = hashlib.sha256()
@@ -456,11 +600,26 @@ class BackgroundRemover:
     def predict(self, img: Image.Image, model: str) -> Image.Image:
         """Return an 8-bit mask (255 = robot) the same size as ``img``."""
         session = self._get_session(model)  # raises BackgroundRemovalUnavailable (e.g. missing packages) first
+        mask = self._segment(session, self._spec(model), img)
+        # Stretch the middle of the range so faint haze disappears and solid areas are fully opaque.
+        lut = [min(255, max(0, round((v - 24) * 255 / (255 - 48)))) for v in range(256)]
+        return mask.point(lut)
 
+    @staticmethod
+    def _run(session: object, tensor: npt.NDArray[np.float32]) -> npt.NDArray[np.float32]:
+        """Run a single-input model and return its first output."""
+        import numpy as np
+
+        run = cast("Callable[..., list[object]]", getattr(session, "run"))
+        input_name = cast(str, getattr(getattr(session, "get_inputs")()[0], "name"))  # pyright: ignore[reportAny]
+        return np.asarray(run(None, {input_name: tensor})[0], dtype=np.float32)
+
+    @classmethod
+    def _segment(cls, session: object, spec: ModelSpec, img: Image.Image) -> Image.Image:
+        """Run a segmentation model (fixed square input, one-channel map out) at ``img``'s size, 0-255."""
         import numpy as np
         from PIL import Image
 
-        spec = self._spec(model)
         size = (spec.input_size, spec.input_size)
         small = img.convert("RGB").resize(size, Image.Resampling.LANCZOS)
         arr = np.asarray(small, dtype=np.float32)
@@ -468,20 +627,75 @@ class BackgroundRemover:
         arr = (arr - np.array(spec.mean, dtype=np.float32)) / np.array(spec.std, dtype=np.float32)
         tensor = np.ascontiguousarray(arr.transpose(2, 0, 1)[None, ...], dtype=np.float32)
 
-        run = cast("Callable[..., list[object]]", getattr(session, "run"))
-        input_name = cast(str, getattr(getattr(session, "get_inputs")()[0], "name"))  # pyright: ignore[reportAny]
-        outputs = run(None, {input_name: tensor})
-        pred = cast("npt.NDArray[np.float32]", np.asarray(outputs[0], dtype=np.float32)[0, 0])
+        pred = cast("npt.NDArray[np.float32]", cls._run(session, tensor)[0, 0])
         if spec.sigmoid:
             pred = 1.0 / (1.0 + np.exp(-pred))
         low, high = float(pred.min()), float(pred.max())
         pred = (pred - low) / max(high - low, 1e-8)
         scaled = (pred * 255.0).astype(np.uint8)
-        mask = Image.fromarray(scaled).resize(img.size, Image.Resampling.LANCZOS)
+        return Image.fromarray(scaled).resize(img.size, Image.Resampling.LANCZOS)
 
-        # Stretch the middle of the range so faint haze disappears and solid areas are fully opaque.
-        lut = [min(255, max(0, round((v - 24) * 255 / (255 - 48)))) for v in range(256)]
-        return mask.point(lut)
+    def people_mask(self, img: Image.Image, cut: Image.Image) -> npt.NDArray[np.float32] | None:
+        """How much each pixel of ``img`` is a person (0..1), where people overlap the cut-out.
+
+        Returns None when nobody does.  People are outlined by a person segmentation model
+        but only inside (slightly grown) person detections that overlap ``cut``, so a part of
+        a robot that looks a little like a person elsewhere in the photo is never removed.
+        Raises BackgroundRemovalUnavailable if the people models can't be loaded."""
+        import numpy as np
+
+        width, height = img.size
+        solid = np.asarray(cut, dtype=np.uint8) > 127
+        region = np.zeros((height, width), dtype=np.bool_)
+        for x0, y0, x1, y1 in self._person_boxes(img):
+            grow_x, grow_y = (x1 - x0) * PERSON_BOX_GROW, (y1 - y0) * PERSON_BOX_GROW
+            left, top = max(0, int(x0 - grow_x)), max(0, int(y0 - grow_y))
+            right, bottom = min(width, int(x1 + grow_x)), min(height, int(y1 + grow_y))
+            if right > left and bottom > top and float(solid[top:bottom, left:right].mean()) > PERSON_MIN_OVERLAP:
+                region[top:bottom, left:right] = True
+        if not region.any():
+            return None
+
+        name = "u2net-human"
+        person = np.asarray(self._segment(self._get_session(name), self._spec(name), img), dtype=np.float32) / 255.0
+        low, high = PERSON_SOLID
+        person = np.clip((person - low) / (high - low), 0.0, 1.0)
+        return cast("npt.NDArray[np.float32]", person * region)
+
+    def _person_boxes(self, img: Image.Image) -> list[tuple[float, float, float, float]]:
+        """People in the photo as (x0, y0, x1, y1) boxes, from the YOLOX-S detector."""
+        import numpy as np
+        from PIL import Image
+
+        name = "yolox-s"
+        session = self._get_session(name)
+        size = self._spec(name).input_size
+        width, height = img.size
+        scale = min(size / width, size / height)
+        resized = img.convert("RGB").resize(
+            (max(1, round(width * scale)), max(1, round(height * scale))), Image.Resampling.BILINEAR)
+        canvas = np.full((size, size, 3), 114.0, dtype=np.float32)  # YOLOX pads with grey 114
+        pixels = np.asarray(resized, dtype=np.float32)[:, :, ::-1]  # trained on BGR images, 0-255
+        canvas[: pixels.shape[0], : pixels.shape[1]] = pixels
+        out = cast("npt.NDArray[np.float32]", self._run(session, np.ascontiguousarray(canvas.transpose(2, 0, 1)[None, ...]))[0])
+
+        # Each row: (dx, dy, log w, log h, objectness, 80 class scores) for one cell of the
+        # 8, 16 and 32 px grids, in that order.  "person" is COCO class 0.
+        cells: list[npt.NDArray[np.float32]] = []
+        strides: list[npt.NDArray[np.float32]] = []
+        for stride in (8, 16, 32):
+            n = size // stride
+            ys, xs = np.meshgrid(np.arange(n, dtype=np.float32), np.arange(n, dtype=np.float32), indexing="ij")
+            cells.append(np.stack((xs.ravel(), ys.ravel()), axis=1))
+            strides.append(np.full((n * n, 1), float(stride), dtype=np.float32))
+        grid, step = np.concatenate(cells), np.concatenate(strides)
+        score = cast("npt.NDArray[np.float32]", out[:, 4] * out[:, 5])
+        keep = score > PERSON_MIN_SCORE
+        centre = cast("npt.NDArray[np.float32]", (out[keep, :2] + grid[keep]) * step[keep])
+        half = cast("npt.NDArray[np.float32]", np.exp(out[keep, 2:4]) * step[keep] / 2.0)
+        corners = cast("list[list[float]]", (np.concatenate((centre - half, centre + half), axis=1) / scale).tolist())
+        boxes = [(c[0], c[1], c[2], c[3]) for c in corners]
+        return _non_max_suppression(boxes, cast("list[float]", score[keep].tolist()))
 
 
 # --------------------------------------------------------------------------- job handling
@@ -520,6 +734,7 @@ class RobotPhotoProcessor:
         self._base_dir: Callable[[], Path] = base_dir
         self._config: MatchBoxConfig = config
         self._remover: BackgroundRemover = BackgroundRemover()
+        self._people_warned: float = 0.0  # when the last "people models unavailable" warning was logged
         self._queue: queue.Queue[PhotoJob | None] = queue.Queue()
         self._jobs: dict[str, PhotoJob] = {}
         self._jobs_lock: threading.Lock = threading.Lock()
@@ -571,14 +786,18 @@ class RobotPhotoProcessor:
             "model_ready": dependency_error is None and self._remover.model_ready(model),
             # Why cut-outs aren't happening (shown to photographers), if they aren't
             "problem": dependency_error or self._remover.last_error(model),
+            # People removal: both helper models downloaded / why they can't be used right now
+            "people_removal_ready": dependency_error is None and self._remover.people_ready(),
+            "people_problem": None if dependency_error else self._remover.people_error(),
+            "people_download_mb": round(sum(HELPER_SPECS[n].size for n in PEOPLE_MODELS) / 1_000_000),
         }
 
     def download_model(self) -> None:
-        """Download/load the configured model now (blocking)."""
+        """Download/load the configured model and the people models now (blocking)."""
         self._remover.warm_up(self._model(), allow_download=True)
 
     def start_warmup(self) -> None:
-        """Load an already-downloaded model in the background.  Never downloads."""
+        """Load already-downloaded models in the background.  Never downloads."""
         model = self._model()
         _ = threading.Thread(target=self._remover.warm_up, args=(model, False), daemon=True).start()
 
@@ -763,13 +982,51 @@ class RobotPhotoProcessor:
             logger.error(f"📷 Background removal failed: {e}")
             return rgba, False, f"Background removal failed: {e}"
 
-        histogram = mask.histogram()
-        coverage = sum(histogram[128:]) / max(1, mask.width * mask.height)
-        if coverage < 0.005:
+        if solid_share(mask) < 0.005:
             return rgba, False, "No robot detected in the photo"
         try:
-            mask = keep_main_subject(mask)
-        except Exception as e:  # cleanup is a nicety: never lose the photo over it
-            logger.warning(f"📷 Skipped stray-blob cleanup: {e}")
+            mask = self._clean_up(img, mask)
+        except Exception as e:  # clean-up is a nicety: never lose the photo over it
+            logger.warning(f"📷 Skipped clean-up of the cut-out: {e}")
         rgba.putalpha(mask)
         return rgba, True, ""
+
+    def _clean_up(self, img: Image.Image, first: Image.Image) -> Image.Image:
+        """Remove people and separate blobs, then take a closer second look at the robot."""
+        people = self._find_people(img, first)
+
+        def tidy(mask: Image.Image) -> Image.Image:
+            return keep_main_subject(mask if people is None else remove_people(mask, people))
+
+        mask = tidy(first)
+        box = zoom_box(mask)
+        if box is None:
+            return mask
+        try:
+            closer = self._remover.predict(img.crop(box), self._model())
+        except Exception as e:
+            logger.warning(f"📷 Skipped the closer look at the robot: {e}")
+            return mask
+
+        from PIL import Image
+
+        second = Image.new("L", img.size, 0)
+        second.paste(closer, box[:2])
+        # Only sharpen what the first pass found: things it (or the clean-up) dropped stay dropped
+        second = tidy(limit_to_near(second, mask))
+        if solid_share(second) < 0.5 * solid_share(mask):  # the closer look lost the robot: don't trust it
+            logger.warning("📷 The closer look at the robot lost most of it; using the first pass")
+            return mask
+        return second
+
+    def _find_people(self, img: Image.Image, cut: Image.Image) -> npt.NDArray[np.float32] | None:
+        try:
+            return self._remover.people_mask(img, cut)
+        except BackgroundRemovalUnavailable as e:
+            problem = f"People aren't removed from robot photos: {e}"
+        except Exception as e:
+            problem = f"Removing people from the photo failed: {e}"
+        if time.time() - self._people_warned > MODEL_RETRY_SECONDS:  # once in a while, not every photo
+            self._people_warned = time.time()
+            logger.warning(f"📷 {problem}")
+        return None

@@ -101,6 +101,10 @@
         .color-btn.blue { border-color: color-mix(in srgb, var(--blue) 55%, var(--border)); }
         .colors.invalid .color-btn { border-color: var(--err); }
         .color-hint { min-height: 1.3em; margin: 6px 2px 0; font-size: 14px; color: var(--muted); }
+        .tips { margin: 12px 2px 0; font-size: 14px; color: var(--muted); }
+        .tips summary { cursor: pointer; font-weight: 600; color: var(--text); }
+        .tips ul { margin: 6px 0 0; padding-left: 20px; }
+        .tips li { margin: 3px 0; }
         .color-hint:empty { display: none; }
         .facing {
             display: flex; align-items: center; gap: 12px; margin-top: 10px; padding: 10px 12px;
@@ -204,6 +208,14 @@
             </div>
             <input id="file-camera" class="sr-only" type="file" accept="image/*" capture="environment">
             <input id="file-library" class="sr-only" type="file" accept="image/*">
+            <details class="tips" id="tips" open>
+                <summary>For a clean cut-out</summary>
+                <ul>
+                    <li>Move controllers, driver hubs, laptops and chairs away from the robot.</li>
+                    <li>Fill the frame with the robot, looking slightly down at it.</li>
+                    <li>People are removed automatically, but keep hands off the robot.</li>
+                </ul>
+            </details>
         </div>
 
         <!-- Step 2: check the photo and the team, then upload -->
@@ -555,8 +567,8 @@
             text = 'Backgrounds can’t be removed right now: ' + caps.problem +
                    ' Photos are still saved and resized, and can be reprocessed later.';
             kind = 'warn';
-        } else if (caps.dependencies_ok && !caps.model_ready) {
-            text = 'The first photo may take a few minutes while MatchBox downloads the background-removal model.';
+        } else if (caps.dependencies_ok && (!caps.model_ready || (!caps.people_removal_ready && !caps.people_problem))) {
+            text = 'The first photo may take a few minutes while MatchBox downloads the background-removal models.';
             kind = 'info';
         }
         el.hidden = !text;
@@ -762,6 +774,9 @@
     }
 
     // ---- wiring
+    // Tips stay collapsed for photographers who closed them
+    if (recall('mb_photo_tips') === 'closed') $('tips').open = false;
+    $('tips').addEventListener('toggle', () => store('mb_photo_tips', $('tips').open ? 'open' : 'closed'));
     $('file-camera').addEventListener('change', onFilePicked);
     $('file-library').addEventListener('change', onFilePicked);
     $('btn-upload').addEventListener('click', upload);
