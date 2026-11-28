@@ -28,7 +28,7 @@ MatchBox is a standalone application that integrates with OBS and the *FIRST®* 
 - **Full remote administration**: Set an instance password, and you can have your team connect to MatchBox from anywhere, whether across the room or across the whole world, as long as you have an internet connection
   - Optionally, enable the option to let the MatchBox team connect to your instance.  Let the experts help keep your stream running smoothly, no matter where you are in the world
 - **Bitfocus Companion Integration**: Press Companion buttons and set Companion custom variables from the scoring system's match signals (preview, show match, match start, ...), so Stream Decks, tally lights, graphics, etc. can follow the match automatically
-- **Robot Photos**: A phone-friendly page on the local web server for photographing robots. Photographers pick the team from the event's team list, backgrounds are removed automatically, and every photo is fitted onto the same size canvas and saved under its team number, ready to use in overlays and galleries
+- **Robot Photos**: A phone-friendly page on the local web server for photographing robots. Photographers pick the team from the event's team list, backgrounds are removed automatically, and every photo is fitted onto the same size canvas and saved under its team number, ready to use in overlays and galleries. Optionally, each robot can be photographed twice: with red and with blue alliance signs
 - **Clipping continues even if the internet doesn't**: Internet at the event dropped out?  No worries!  MatchBox handles match clipping locally, and will upload the clips whenever internet returns.  No more loosing match footage forever because the internet dropped out for a time; MatchBox only needs the local connection to the scoring system to keep clipping away.
 
 <img width="941" height="997" alt="image" src="https://github.com/user-attachments/assets/4b4467ca-b73b-40d4-bd8b-269f168e7924" />
@@ -95,13 +95,20 @@ Companion calls never delay scene switching or clipping: if Companion is unreach
 4. Tap **Take photo**, check the preview (it says which team it will be saved as), and tap **Upload**. You can photograph the next robot straight away: processing happens in the background, and the page tells you when each photo is ready.
 5. Tap a photo under **Photographed teams** to see it full size, or to retake it.
 
+**Two photos per team (red and blue alliance signs).** Robots carry red or blue signs depending on their alliance in each match. Tick **Two photos per team** in the Photos tab to photograph every robot both ways, so an overlay can show the robot the way it looks in the current match.
+
+- The page asks which signs are on the robot, **Red signs** or **Blue signs**, and preselects the colour the team is still missing.
+- The page also shows which way the robot should face: **red-sign photos with the robot's front pointing right, blue-sign photos pointing left**. This shows as a big arrow before you shoot, an arrow on the preview to check against, and a reminder when switching colours. The red and blue alliances then face each other in an overlay. The convention is the `FACING` constant at the top of the script in `web_photos/index.html`.
+- After uploading one colour it keeps the team selected and switches to the other: swap the signs, turn the robot around, and take the second photo.
+- A team counts as done once it has both. The gallery shows each team's red and blue photos side by side, and tapping a missing one starts that photo.
+
 MatchBox removes the background, drops stray objects that aren't part of the robot (like a loose ball on the floor), and fits the robot onto a fixed-size transparent canvas (1200 × 900 by default).
 
 **Using the photos (e.g. in an overlay):** every photo is named after its team number.
 
-- Files: `<output dir>/<event code>/robot_photos/processed/<team>.png`. Thumbnails are in `thumbs/`, and every original upload is kept in `originals/`.
-- URL: `http://ftcvideo.local/photos/img/processed/<team>.png`, usable as an OBS Browser or Image source.
-- List: `http://ftcvideo.local/photos/api/photos` is a JSON list of all photos, with team number, name and URL.
+- Files: `<output dir>/<event code>/robot_photos/processed/<team>.png`, or `<team>-red.png` and `<team>-blue.png` with two photos per team. Thumbnails are in `thumbs/`, and every original upload is kept in `originals/`.
+- URL: `http://ftcvideo.local/photos/img/processed/<team>.png`, or `<team>-red.png` / `<team>-blue.png`, usable as an OBS Browser or Image source. An overlay can build the name from a team's number and alliance.
+- List: `http://ftcvideo.local/photos/api/photos` is a JSON list of all photos, with team number, sign colour, name and URL.
 - A retake replaces the team's file, so an overlay pointing at a team always shows the latest photo.
 - Photos are not uploaded by Sync.
 

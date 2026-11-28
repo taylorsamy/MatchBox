@@ -13,6 +13,8 @@ Each upload is stored untouched, then a background worker:
    processed photo has identical dimensions.
 
 Processed photos are named after the team number (``processed/<team>.png``), ready for overlays.
+With the "two photos per team" option, each team also gets ``<team>-red.png`` and
+``<team>-blue.png``: the robot with its red and with its blue alliance signs.
 
 Pillow, numpy and onnxruntime are imported lazily.  If they (or the model) are
 unavailable the photo is still resized onto the canvas, just without the cut-out,
@@ -44,6 +46,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger("matchbox")
 
 TEAM_RE = re.compile(r"^[0-9]{1,6}$")
+SIGN_COLORS: tuple[str, ...] = ("red", "blue")  # alliance sign colours for the two-photo option
+# A photo's key is its file stem: "<team>" or "<team>-red" / "<team>-blue"
+PHOTO_KEY_RE = re.compile(r"^([0-9]{1,6})(?:-(red|blue))?$")
+_ORIGINAL_RE = re.compile(r"^([0-9]{1,6})(?:-(red|blue))?_")
 ALLOWED_FORMATS: dict[str, str] = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
 MAX_PIXELS = 100_000_000
@@ -126,6 +132,23 @@ def normalize_team(raw: str) -> str:
     if not TEAM_RE.match(raw) or int(raw) == 0:
         raise PhotoRejected("Team number must be 1-6 digits")
     return str(int(raw))
+
+
+def normalize_color(raw: str) -> str:
+    """'' (single photo), 'red' or 'blue'."""
+    color = raw.strip().lower()
+    if color and color not in SIGN_COLORS:
+        raise PhotoRejected("Sign colour must be red or blue")
+    return color
+
+
+def photo_key(team: str, color: str) -> str:
+    """File stem for a team's photo: ``10298`` or ``10298-red``."""
+    return f"{team}-{color}" if color else team
+
+
+def describe(team: str, color: str) -> str:
+    return f"team {team}" + (f" ({color} signs)" if color else "")
 
 
 def get_model_dir() -> Path:
@@ -468,14 +491,21 @@ class BackgroundRemover:
 class PhotoJob:
     team: str
     original: Path
+    color: str = ""  # '' for the single photo, or the alliance sign colour ('red' / 'blue')
     state: str = "queued"  # queued | processing | done | error
     message: str = ""
     bg_removed: bool = False
     updated: float = field(default_factory=time.time)
 
+    @property
+    def key(self) -> str:
+        return photo_key(self.team, self.color)
+
     def to_dict(self) -> dict[str, object]:
         return {
             "team": self.team,
+            "color": self.color,
+            "key": self.key,
             "state": self.state,
             "message": self.message,
             "bg_removed": self.bg_removed,
@@ -506,11 +536,11 @@ class RobotPhotoProcessor:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
-    def image_path(self, kind: str, team: str) -> Path | None:
-        """Path of a servable image ('processed' or 'thumbs'), or None.  ``team`` is validated."""
-        if kind not in ("processed", "thumbs") or not TEAM_RE.match(team):
+    def image_path(self, kind: str, key: str) -> Path | None:
+        """Path of a servable image ('processed' or 'thumbs'), or None.  ``key`` ("10298", "10298-red") is validated."""
+        if kind not in ("processed", "thumbs") or not PHOTO_KEY_RE.match(key):
             return None
-        path = self.photo_dir / kind / f"{team}.png"
+        path = self.photo_dir / kind / f"{key}.png"
         return path if path.is_file() else None
 
     # ---- settings
@@ -554,11 +584,16 @@ class RobotPhotoProcessor:
 
     # ---- submitting work
 
-    def submit(self, team_raw: str, data: bytes) -> PhotoJob:
-        """Validate and store an upload, then queue it for processing."""
+    def submit(self, team_raw: str, data: bytes, color_raw: str = "") -> PhotoJob:
+        """Validate and store an upload, then queue it for processing.
+
+        ``color_raw`` is '' for a team's single photo, or 'red' / 'blue' for the photo with
+        that alliance's signs."""
         from PIL import Image
 
         team = normalize_team(team_raw)
+        color = normalize_color(color_raw)
+        key = photo_key(team, color)
         if not data:
             raise PhotoRejected("Empty upload")
         if len(data) > MAX_UPLOAD_BYTES:
@@ -579,22 +614,22 @@ class RobotPhotoProcessor:
 
         originals = self._subdir("originals")
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        original = originals / f"{team}_{stamp}.{ALLOWED_FORMATS[image_format]}"
+        original = originals / f"{key}_{stamp}.{ALLOWED_FORMATS[image_format]}"
         counter = 1
         while original.exists():
-            original = originals / f"{team}_{stamp}-{counter}.{ALLOWED_FORMATS[image_format]}"
+            original = originals / f"{key}_{stamp}-{counter}.{ALLOWED_FORMATS[image_format]}"
             counter += 1
         tmp = original.with_name(original.name + ".tmp")
         _ = tmp.write_bytes(data)
         os.replace(tmp, original)
 
-        logger.info(f"📷 Robot photo received for team {team} ({len(data) // 1024} KB)")
-        return self._enqueue(team, original)
+        logger.info(f"📷 Robot photo received for {describe(team, color)} ({len(data) // 1024} KB)")
+        return self._enqueue(team, color, original)
 
-    def _enqueue(self, team: str, original: Path) -> PhotoJob:
-        job = PhotoJob(team=team, original=original)
+    def _enqueue(self, team: str, color: str, original: Path) -> PhotoJob:
+        job = PhotoJob(team=team, original=original, color=color)
         with self._jobs_lock:
-            self._jobs[team] = job
+            self._jobs[job.key] = job
             if self._worker is None or not self._worker.is_alive():
                 self._worker = threading.Thread(target=self._run, name="robot-photos", daemon=True)
                 self._worker.start()
@@ -602,31 +637,32 @@ class RobotPhotoProcessor:
         return job
 
     def reprocess_all(self) -> int:
-        """Re-run every team's most recent original (after changing size/model settings)."""
-        latest: dict[str, Path] = {}
+        """Re-run each photo's most recent original (after changing size/model settings)."""
+        latest: dict[tuple[str, str], Path] = {}
         originals = self.photo_dir / "originals"
         if originals.is_dir():
             for path in sorted(originals.iterdir()):
-                match = re.match(r"^([0-9]{1,6})_", path.name)
+                match = _ORIGINAL_RE.match(path.name)
                 if match and path.suffix.lower().lstrip(".") in ALLOWED_FORMATS.values():
-                    latest[match.group(1)] = path  # sorted by name == sorted by timestamp
-        for team, path in latest.items():
-            _ = self._enqueue(team, path)
+                    latest[(match.group(1), match.group(2) or "")] = path  # sorted by name == by timestamp
+        for (team, color), path in latest.items():
+            _ = self._enqueue(team, color, path)
         return len(latest)
 
-    def get_job(self, team: str) -> PhotoJob | None:
+    def get_job(self, key: str) -> PhotoJob | None:
         with self._jobs_lock:
-            return self._jobs.get(team)
+            return self._jobs.get(key)
 
-    def status(self, team: str) -> dict[str, object] | None:
-        """Processing state for one team: the live job if there is one, else what is on disk."""
-        job = self.get_job(team)
+    def status(self, team: str, color: str = "") -> dict[str, object] | None:
+        """Processing state for one photo: the live job if there is one, else what is on disk."""
+        key = photo_key(team, color)
+        job = self.get_job(key)
         if job is not None:
             return job.to_dict()
-        path = self.image_path("processed", team)
+        path = self.image_path("processed", key)
         if path is None:
             return None
-        return {"team": team, "state": "done", "updated": path.stat().st_mtime}
+        return {"team": team, "color": color, "key": key, "state": "done", "updated": path.stat().st_mtime}
 
     def stop(self) -> None:
         # Only signal a running worker; a stale sentinel would make a later worker exit immediately.
@@ -636,12 +672,14 @@ class RobotPhotoProcessor:
     # ---- listing
 
     def list_photos(self) -> list[dict[str, object]]:
-        """All teams that have a processed photo or a job in flight, by team number."""
+        """Every photo (one per team, or per team and sign colour) that exists or is in flight,
+        ordered by team number, then single / red / blue."""
         entries: dict[str, dict[str, object]] = {}
         processed = self.photo_dir / "processed"
         if processed.is_dir():
             for path in processed.glob("*.png"):
-                if not TEAM_RE.match(path.stem):
+                match = PHOTO_KEY_RE.match(path.stem)
+                if not match:
                     continue
                 meta: dict[str, object] = {}
                 try:
@@ -649,7 +687,9 @@ class RobotPhotoProcessor:
                 except (OSError, ValueError):
                     pass
                 entries[path.stem] = {
-                    "team": path.stem,
+                    "team": match.group(1),
+                    "color": match.group(2) or "",
+                    "key": path.stem,
                     "state": "done",
                     "has_image": True,
                     "bg_removed": bool(meta.get("bg_removed", True)),
@@ -660,8 +700,9 @@ class RobotPhotoProcessor:
             jobs = list(self._jobs.values())
         for job in jobs:
             if job.state != "done":  # finished jobs are already represented by their files
-                entries[job.team] = {**entries.get(job.team, {}), **job.to_dict()}
-        return sorted(entries.values(), key=lambda e: int(cast(str, e["team"])))
+                entries[job.key] = {**entries.get(job.key, {}), **job.to_dict()}
+        order = {"": 0, "red": 1, "blue": 2}
+        return sorted(entries.values(), key=lambda e: (int(cast(str, e["team"])), order.get(cast(str, e["color"]), 3)))
 
     # ---- worker
 
@@ -677,7 +718,7 @@ class RobotPhotoProcessor:
             try:
                 self._process(job)
             except Exception as e:
-                logger.error(f"📷 Failed to process robot photo for team {job.team}: {e}")
+                logger.error(f"📷 Failed to process robot photo for {describe(job.team, job.color)}: {e}")
                 job.state = "error"
                 job.message = str(e) or type(e).__name__
                 job.updated = time.time()
@@ -697,17 +738,17 @@ class RobotPhotoProcessor:
         thumbs_dir = self._subdir("thumbs")
         thumb_h = round(THUMB_WIDTH * canvas.height / canvas.width)
         thumb = canvas.resize((THUMB_WIDTH, thumb_h), Image.Resampling.LANCZOS)
-        _save_png_atomic(thumb, thumbs_dir / f"{job.team}.png")
+        _save_png_atomic(thumb, thumbs_dir / f"{job.key}.png")
         meta = {"bg_removed": removed, "message": message, "original": job.original.name}
-        _ = (processed_dir / f"{job.team}.json").write_text(json.dumps(meta))
-        _save_png_atomic(canvas, processed_dir / f"{job.team}.png")  # last: its mtime marks completion
+        _ = (processed_dir / f"{job.key}.json").write_text(json.dumps(meta))
+        _save_png_atomic(canvas, processed_dir / f"{job.key}.png")  # last: its mtime marks completion
 
         job.bg_removed = removed
         job.message = message
         job.state = "done"
         job.updated = time.time()
         logger.info(
-            f"📷 Team {job.team} photo ready in {time.time() - started:.1f}s"
+            f"📷 Photo of {describe(job.team, job.color)} ready in {time.time() - started:.1f}s"
             + ("" if removed else f" (background NOT removed: {message})")
         )
 

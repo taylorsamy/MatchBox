@@ -444,12 +444,13 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
             teams = self._core.event_teams.get()
             photos = self._core.robot_photos.list_photos()
             for photo in photos:
-                team = str(photo['team'])
-                photo['name'] = teams.teams.get(team, '')
-                # Stable address of the finished photo (for overlays): /photos/img/processed/<team>.png
-                photo['url'] = f'/photos/img/processed/{team}.png' if photo.get('has_image') else None
+                photo['name'] = teams.teams.get(str(photo['team']), '')
+                # Stable address of the finished photo (for overlays):
+                # /photos/img/processed/<team>.png, or <team>-red.png / <team>-blue.png
+                photo['url'] = f"/photos/img/processed/{photo['key']}.png" if photo.get('has_image') else None
             return {
                 'enabled': config.robot_photos_enabled,
+                'alliance_colors': config.robot_photo_alliance_colors,
                 'event_code': config.event_code,
                 'pin_required': bool(config.robot_photo_pin),
                 'capabilities': self._core.robot_photos.capabilities(),
@@ -477,13 +478,14 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                 return
 
             if path == '/photos/api/status':
-                from robot_photos import PhotoRejected, normalize_team
+                from robot_photos import PhotoRejected, normalize_color, normalize_team
                 try:
                     team = normalize_team(query.get('team', [''])[0])
+                    color = normalize_color(query.get('color', [''])[0])
                 except PhotoRejected as e:
                     self.send_json({'error': str(e)}, 400)
                     return
-                status = self._core.robot_photos.status(team)
+                status = self._core.robot_photos.status(team, color)
                 if status is None:
                     self.send_json({'error': 'No photo for that team'}, 404)
                 else:
@@ -491,7 +493,7 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                 return
 
             if path.startswith('/photos/img/'):
-                # /photos/img/<processed|thumbs>/<team>.png (originals are never served)
+                # /photos/img/<processed|thumbs>/<team>[-red|-blue].png (originals are never served)
                 parts = path[len('/photos/img/'):].split('/')
                 image = None
                 if len(parts) == 2 and parts[1].endswith('.png'):
@@ -514,7 +516,7 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
             self.send_error(404, "File not found")
 
         def _handle_photo_upload(self, query: dict[str, list[str]]) -> None:
-            """POST /photos/api/upload?team=1234 with the raw image bytes as the request body"""
+            """POST /photos/api/upload?team=1234[&color=red|blue] with the raw image bytes as the request body"""
             from robot_photos import MAX_UPLOAD_BYTES, PhotoRejected
 
             config = self._core.config
@@ -552,7 +554,7 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                 return
 
             try:
-                job = self._core.robot_photos.submit(query.get('team', [''])[0], body)
+                job = self._core.robot_photos.submit(query.get('team', [''])[0], body, query.get('color', [''])[0])
             except PhotoRejected as e:
                 self.send_json({'error': str(e)}, 400)
                 return
