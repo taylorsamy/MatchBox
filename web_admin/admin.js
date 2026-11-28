@@ -463,6 +463,15 @@ function renderPhotos(data) {
     } else {
         status = 'Model not downloaded yet. It downloads automatically with the first photo (internet needed once), or use "Download model now".';
     }
+    if (caps.dependencies_ok !== false) {
+        if (caps.people_problem) {
+            status += ' People are NOT being removed from photos: ' + caps.people_problem;
+        } else if (caps.people_removal_ready) {
+            status += ' People in the photos are removed automatically.';
+        } else {
+            status += ` The people-removal models (${caps.people_download_mb || 212} MB) download with the next photo, or use "Download model now".`;
+        }
+    }
     setText('photos-model-status', status);
 
     const tl = data.team_list || {};

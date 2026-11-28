@@ -1950,8 +1950,9 @@ class MatchBoxGUI:
         ttk.Combobox(settings, textvariable=self.photo_model_var, values=["birefnet-512", "u2net"],
                      state="readonly", width=14).grid(row=1, column=1, sticky=tk.W, pady=2)
         ttk.Label(settings, text="\n".join([
-            "birefnet-512: best (941 MB download, ~3.3 GB RAM, ~7 s/photo)",
+            "birefnet-512: best (941 MB download, ~3.3 GB RAM, ~14 s/photo)",
             "u2net: fast and light, but fills in open robot frames",
+            "Both remove people automatically (212 MB extra download)",
         ]), foreground="gray").grid(row=2, column=0, columnspan=2, sticky=tk.W)
 
         ttk.Label(settings, text="Upload PIN (optional):").grid(row=3, column=0, sticky=tk.W, pady=2, padx=(0, 10))
@@ -1980,11 +1981,11 @@ class MatchBoxGUI:
                   foreground="gray").grid(row=4, column=0, columnspan=2, sticky=tk.W, pady=(8, 0))
 
     def download_photo_model(self) -> None:
-        """Download the background removal model in the background (progress is logged)"""
+        """Download the background removal and people-removal models in the background (progress is logged)"""
         self.load_gui_to_config()
         assert self.matchbox is not None
         _ = threading.Thread(target=self.matchbox.robot_photos.download_model, daemon=True).start()
-        logger.info("📷 Downloading robot photo background removal model in the background...")
+        logger.info("📷 Downloading the robot photo models in the background...")
 
     def reprocess_photos(self) -> None:
         """Re-run every robot photo with the current size/model settings"""
