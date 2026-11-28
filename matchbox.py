@@ -7,6 +7,7 @@ Based on the design document and existing ftc-obs-autoswitcher and match-video-a
 """
 
 import json
+import secrets
 import time
 import asyncio
 import signal
@@ -84,16 +85,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger("matchbox")
 
-# Admin password authentication
-# To generate a new hash, run: python3 generate_admin_hash.py
-ADMIN_SALT = b'\x13\xc7\x90+;<1$;\xdb,\x10\xd1\x16z\xb4'
-ADMIN_HASH = 'b2dccbe9889768f2f27b6715701a56a05cede5ca6a7d04494273a5a803d9bbcb'
-
 # Import after logging is configured so it uses our config
 from local_video_processor import LocalVideoProcessor
 from companion import CompanionClient
 from robot_photos import RobotPhotoProcessor
 from team_list import TeamDirectory
+from web_api import auth
 
 
 def get_rsync_path() -> str:
@@ -142,7 +139,11 @@ class MatchBoxConfig:
         # Tunnel settings
         self.tunnel_relay_url: str = 'wss://jacobspctuneup.tk/FTC/MatchBox/admin'
         self.tunnel_password: str = ''
-        self.tunnel_allow_admin: bool = True
+        self.tunnel_allow_admin: bool = True  # accept the admin password (here and through the relay)
+        # Admin password for the web admin page, stored only as a salted SHA-256 hash (web_api/auth.py)
+        self.admin_password_salt: str = ''
+        self.admin_password_hash: str = ''
+        self.session_secret: str = secrets.token_hex(32)  # signs login cookies; saved with the config
         # Bitfocus Companion settings
         self.companion_enabled: bool = False
         self.companion_host: str = '127.0.0.1'
@@ -259,17 +260,31 @@ class MatchBoxCore:
         }
 
     def get_config_dict(self) -> dict[str, object]:
-        """Get current config as a dict"""
-        d = vars(self.config).copy()
+        """Get current config as a dict (without the password hash and cookie secret)"""
+        d = {k: v for k, v in cast(dict[str, object], vars(self.config)).items() if k not in auth.SECRET_FIELDS}
         # Ensure field_scene_mapping keys are strings for JSON
         d['field_scene_mapping'] = {str(k): v for k, v in self.config.field_scene_mapping.items()}
+        d['admin_password_set'] = auth.admin_password_set(self.config)
         return d
 
     def update_config(self, data: dict[str, object]) -> None:
-        """Update config from a dict (only known fields)"""
+        """Update config from a dict (only known fields).
+
+        ``admin_password`` sets a new admin password (stored hashed), ``admin_password_clear``
+        removes it; the stored hash and cookie secret can't be set directly."""
         with self._lock:
             for key, value in data.items():
-                if key == 'field_scene_mapping' and isinstance(value, dict):
+                if key in auth.SECRET_FIELDS:
+                    continue
+                if key == 'admin_password':
+                    if isinstance(value, str) and value:
+                        auth.set_admin_password(self.config, value)
+                        logger.info("Admin password changed")
+                elif key == 'admin_password_clear':
+                    if value is True:
+                        auth.set_admin_password(self.config, '')
+                        logger.info("Admin password removed")
+                elif key == 'field_scene_mapping' and isinstance(value, dict):
                     self.config.field_scene_mapping = {int(k): str(v) for k, v in cast(dict[str, str], value).items()}
                 elif hasattr(self.config, key):
                     setattr(self.config, key, value)
@@ -1538,6 +1553,8 @@ class MatchBoxGUI:
         self.tunnel_relay_url_var: tk.StringVar = tk.StringVar()
         self.tunnel_password_var: tk.StringVar = tk.StringVar()
         self.tunnel_allow_admin_var: tk.BooleanVar = tk.BooleanVar(value=True)
+        self.admin_password_var: tk.StringVar = tk.StringVar()  # a new admin password; never filled from config
+        self.admin_password_status_var: tk.StringVar = tk.StringVar()
 
         # Companion settings
         self.companion_enabled_var: tk.BooleanVar = tk.BooleanVar(value=False)
@@ -1844,28 +1861,43 @@ class MatchBoxGUI:
         tunnel_frame = ttk.Frame(notebook, padding="10")
         notebook.add(tunnel_frame, text="Remote Access")
 
-        # Header
-        ttk.Label(tunnel_frame, text="Remote Access (Relay Tunnel)", font=("", 12, "bold")).grid(
+        # Admin page access: works on the local network and through the relay
+        ttk.Label(tunnel_frame, text="Admin Page Access", font=("", 12, "bold")).grid(
             row=0, column=0, columnspan=2, sticky=tk.W, pady=(0, 5))
+        ttk.Label(tunnel_frame, text="Admin password:").grid(row=1, column=0, sticky=tk.W, pady=2, padx=(0, 10))
+        admin_row = ttk.Frame(tunnel_frame)
+        admin_row.grid(row=1, column=1, sticky=tk.W, pady=2)
+        ttk.Entry(admin_row, textvariable=self.admin_password_var, width=30, show="*").pack(side=tk.LEFT)
+        ttk.Button(admin_row, text="Set", command=self.set_admin_password).pack(side=tk.LEFT, padx=(5, 0))
+        ttk.Button(admin_row, text="Remove", command=self.remove_admin_password).pack(side=tk.LEFT, padx=(5, 0))
+        ttk.Label(tunnel_frame, textvariable=self.admin_password_status_var, foreground="gray").grid(
+            row=2, column=0, columnspan=2, sticky=tk.W)
+        ttk.Checkbutton(tunnel_frame, text="Accept the admin password (here and through the relay)",
+                        variable=self.tunnel_allow_admin_var).grid(
+            row=3, column=0, columnspan=2, sticky=tk.W, pady=(2, 0))
+        admin_url = f"http://{self.config.mdns_name}:{self.config.web_port}/admin/"
+        ttk.Label(tunnel_frame, foreground="gray", text="\n".join([
+            f"Phones and other computers need a password to open {admin_url}; this computer doesn't.",
+            "Either the admin password or the Browser Password below works. The admin password is stored only as a hash.",
+        ])).grid(row=4, column=0, columnspan=2, sticky=tk.W, pady=(2, 12))
+
+        # Relay tunnel
+        ttk.Label(tunnel_frame, text="Remote Access (Relay Tunnel)", font=("", 12, "bold")).grid(
+            row=5, column=0, columnspan=2, sticky=tk.W, pady=(0, 5))
 
         # Relay URL
-        ttk.Label(tunnel_frame, text="Relay Server URL:").grid(row=1, column=0, sticky=tk.W, pady=2, padx=(0, 10))
+        ttk.Label(tunnel_frame, text="Relay Server URL:").grid(row=6, column=0, sticky=tk.W, pady=2, padx=(0, 10))
         ttk.Entry(tunnel_frame, textvariable=self.tunnel_relay_url_var, width=30).grid(
-            row=1, column=1, sticky=tk.W, pady=2)
+            row=6, column=1, sticky=tk.W, pady=2)
 
         # Browser password
-        ttk.Label(tunnel_frame, text="Browser Password:").grid(row=2, column=0, sticky=tk.W, pady=2, padx=(0, 10))
+        ttk.Label(tunnel_frame, text="Browser Password:").grid(row=7, column=0, sticky=tk.W, pady=2, padx=(0, 10))
         ttk.Entry(tunnel_frame, textvariable=self.tunnel_password_var, width=30, show="*").grid(
-            row=2, column=1, sticky=tk.W, pady=2)
-
-        # Allow admin access checkbox
-        ttk.Checkbutton(tunnel_frame, text="Allow the MatchBox team to remotely connect to this instance",
-                        variable=self.tunnel_allow_admin_var).grid(
-            row=3, column=0, columnspan=2, sticky=tk.W, pady=(5, 0))
+            row=7, column=1, sticky=tk.W, pady=2)
 
         # Control buttons frame
         tunnel_button_frame = ttk.Frame(tunnel_frame)
-        tunnel_button_frame.grid(row=4, column=0, columnspan=2, sticky=tk.W, pady=(15, 5))
+        tunnel_button_frame.grid(row=8, column=0, columnspan=2, sticky=tk.W, pady=(15, 5))
 
         self.start_tunnel_button = ttk.Button(tunnel_button_frame, text="Connect",
                                               command=self.start_tunnel_cmd)
@@ -1878,6 +1910,33 @@ class MatchBoxGUI:
         # Status indicator
         self.tunnel_status_var = tk.StringVar(value="Tunnel: Disconnected")
         ttk.Label(tunnel_button_frame, textvariable=self.tunnel_status_var).pack(side=tk.LEFT, padx=(15, 0))
+
+    def update_admin_password_status(self) -> None:
+        if auth.admin_password_set(self.config):
+            text = "An admin password is set. Type a new one and press Set to change it."
+        elif self.config.tunnel_password:
+            text = "No admin password is set: other devices log in with the Browser Password."
+        else:
+            text = "No admin password is set: other devices can't open the admin page yet."
+        self.admin_password_status_var.set(text)
+
+    def set_admin_password(self) -> None:
+        """Store the typed admin password (hashed) and save the configuration"""
+        if not self.admin_password_var.get():
+            _ = messagebox.showinfo("Admin password", "Type the new admin password first.")
+            return
+        self.save_config()  # load_gui_to_config() hashes it and clears the field
+
+    def remove_admin_password(self) -> None:
+        """Remove the admin password and save the configuration"""
+        if not auth.admin_password_set(self.config):
+            return
+        if not messagebox.askyesno("Admin password", "Remove the admin password? Other devices can then only "
+                                   + "log in with the Browser Password, if one is set."):
+            return
+        auth.set_admin_password(self.config, "")
+        logger.info("Admin password removed")
+        self.save_config()
 
     def create_companion_tab(self, notebook: ttk.Notebook) -> None:
         """Create Bitfocus Companion settings tab"""
@@ -2090,6 +2149,11 @@ class MatchBoxGUI:
         self.config.tunnel_relay_url = self.tunnel_relay_url_var.get()
         self.config.tunnel_password = self.tunnel_password_var.get()
         self.config.tunnel_allow_admin = self.tunnel_allow_admin_var.get()
+        if self.admin_password_var.get():  # typed but not "Set" yet: apply it with the rest
+            auth.set_admin_password(self.config, self.admin_password_var.get())
+            self.admin_password_var.set("")
+            logger.info("Admin password changed")
+        self.update_admin_password_status()
         # Companion settings
         self.config.companion_enabled = self.companion_enabled_var.get()
         self.config.companion_host = self.companion_host_var.get().strip() or '127.0.0.1'
@@ -2136,6 +2200,8 @@ class MatchBoxGUI:
         self.tunnel_relay_url_var.set(config.tunnel_relay_url)
         self.tunnel_password_var.set(config.tunnel_password)
         self.tunnel_allow_admin_var.set(config.tunnel_allow_admin)
+        self.admin_password_var.set("")
+        self.update_admin_password_status()
 
         # Load Companion settings
         self.companion_enabled_var.set(config.companion_enabled)

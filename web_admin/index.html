@@ -52,7 +52,7 @@
     <button class="tab-btn" data-tab="scenes">Scenes</button>
     <button class="tab-btn" data-tab="video">Video &amp; Web</button>
     <button class="tab-btn" data-tab="sync">Sync</button>
-    <button class="tab-btn" data-tab="tunnel">Tunnel</button>
+    <button class="tab-btn" data-tab="tunnel">Remote Access</button>
     <button class="tab-btn" data-tab="companion">Companion</button>
     <button class="tab-btn" data-tab="photos">Robot Photos</button>
     <button class="tab-btn" data-tab="logs">Logs</button>
@@ -211,6 +211,23 @@
 <!-- Tunnel Tab -->
 <div class="tab-content" id="tab-tunnel">
     <div class="form-section">
+        <h2>Admin Page Access</h2>
+        <p class="form-hint" style="margin-left:0; margin-bottom:12px;">Phones and other computers need a password to open this admin page; the computer running MatchBox doesn't. Either the admin password or the Browser Password below works.</p>
+        <div class="form-row">
+            <label for="cfg-admin-password">Admin password</label>
+            <input type="password" id="cfg-admin-password" autocomplete="new-password" placeholder="Type a new admin password">
+        </div>
+        <p id="admin-password-status" class="form-hint" style="margin-left:0;">--</p>
+        <div class="form-row">
+            <label for="cfg-tunnel-allow-admin">
+                <input type="checkbox" id="cfg-tunnel-allow-admin" checked> Accept the admin password (here and through the relay)
+            </label>
+        </div>
+        <div class="form-row">
+            <button class="btn btn-secondary btn-sm" id="btn-admin-password-remove" hidden>Remove admin password</button>
+        </div>
+    </div>
+    <div class="form-section">
         <h2>Remote Access Tunnel</h2>
         <p class="form-hint" style="margin-left:0; margin-bottom:12px;">Connect to a relay server for off-site access to this MatchBox instance.</p>
         <div class="form-row">
@@ -219,12 +236,7 @@
         </div>
         <div class="form-row">
             <label for="cfg-tunnel-password">Browser Password</label>
-            <input type="password" id="cfg-tunnel-password" placeholder="Password for admin access">
-        </div>
-        <div class="form-row">
-            <label for="cfg-tunnel-allow-admin">
-                <input type="checkbox" id="cfg-tunnel-allow-admin" checked> Allow the MatchBox team to remotely connect to this instance
-            </label>
+            <input type="password" id="cfg-tunnel-password" placeholder="Password for event staff">
         </div>
     </div>
 </div>

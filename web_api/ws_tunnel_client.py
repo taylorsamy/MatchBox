@@ -106,15 +106,17 @@ class WSTunnelClient:
                 async with websockets.client.connect(ws_url, max_size=2 * 1024 * 1024) as ws:
                     self._ws = ws
 
-                    # Send registration
-                    from matchbox import ADMIN_SALT, ADMIN_HASH
+                    # Send registration.  The relay accepts the Browser Password, or the admin
+                    # password checked against its hash (the password itself never leaves MatchBox).
+                    from web_api.auth import admin_password_set
+                    allow_admin = self.config.tunnel_allow_admin and admin_password_set(self.config)
                     await ws.send(json.dumps({
                         'type': 'register',
                         'event_code': self.config.event_code or 'default',
                         'password': self.config.tunnel_password,
-                        'allow_admin': self.config.tunnel_allow_admin,
-                        'admin_hash': ADMIN_HASH,
-                        'admin_salt': ADMIN_SALT.hex(),
+                        'allow_admin': allow_admin,
+                        'admin_hash': self.config.admin_password_hash if allow_admin else '',
+                        'admin_salt': self.config.admin_password_salt if allow_admin else '',
                     }))
 
                     # Wait for registration response
