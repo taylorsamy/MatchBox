@@ -56,6 +56,7 @@
     <button class="tab-btn" data-tab="companion">Companion</button>
     <button class="tab-btn" data-tab="photos">Robot Photos</button>
     <button class="tab-btn" data-tab="logs">Logs</button>
+    <button class="tab-btn" data-tab="scoring">Scoring Events</button>
     <button class="tab-btn" data-tab="clips">Clips</button>
     <button class="tab-btn" data-tab="obs">OBS Control</button>
 </div>
@@ -357,6 +358,45 @@
 <!-- Logs Tab -->
 <div class="tab-content" id="tab-logs">
     <div id="log-container"></div>
+</div>
+
+<!-- Scoring Events (debug) Tab -->
+<div class="tab-content" id="tab-scoring">
+    <div class="form-section">
+        <h2>Scoring System Events</h2>
+        <p class="form-hint" style="margin-left:0; margin-bottom:12px;">Every message from the FTC scoring system, with its full data, to work out which events to use. MatchBox acts on the <b>display commands</b> stream; the <b>match events</b> stream is only recorded here, for comparison. Messages arrive while MatchBox is running (Start), including the backlog of old messages sent right after connecting. Everything is also saved to <code id="scoring-file">--</code>.</p>
+        <div id="scoring-streams" class="scoring-streams"></div>
+    </div>
+
+    <div class="form-section">
+        <h2>Event Types Seen <span id="scoring-summary-count" class="muted"></span></h2>
+        <p class="form-hint" style="margin-left:0; margin-bottom:8px;">Click a type to list only those events (from both streams). <b>Fields</b> is every key that has appeared in that type's data.</p>
+        <div class="scoring-table-wrap">
+            <table class="scoring-summary" id="scoring-summary">
+                <thead><tr><th>Stream</th><th>Type</th><th>Count</th><th>Last</th><th>Fields</th></tr></thead>
+                <tbody><tr><td colspan="5" class="muted">No messages yet.</td></tr></tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="form-section">
+        <h2>Events <span id="scoring-count" class="muted"></span></h2>
+        <div class="scoring-controls">
+            <select id="scoring-filter-stream" aria-label="Stream">
+                <option value="">Both streams</option>
+                <option value="display">Display commands</option>
+                <option value="match_events">Match events</option>
+            </select>
+            <select id="scoring-filter-type" aria-label="Event type"><option value="">All types</option></select>
+            <label><input type="checkbox" id="scoring-hide-pong" checked> Hide pong</label>
+            <label><input type="checkbox" id="scoring-hide-backlog"> Hide backlog</label>
+            <button class="btn btn-secondary btn-sm" id="btn-scoring-pause">Pause</button>
+            <button class="btn btn-secondary btn-sm" id="btn-scoring-expand">Expand all</button>
+            <button class="btn btn-secondary btn-sm" id="btn-scoring-download">Download JSON</button>
+            <button class="btn btn-secondary btn-sm" id="btn-scoring-clear">Clear</button>
+        </div>
+        <div id="scoring-list" class="scoring-list"></div>
+    </div>
 </div>
 
 <!-- Clips Tab -->

@@ -90,7 +90,15 @@ from local_video_processor import LocalVideoProcessor
 from companion import CompanionClient
 from robot_photos import RobotPhotoProcessor
 from team_list import TeamDirectory
+from scoring_events import (
+    STREAM_DISPLAY, ScoringEventLog, display_stream_url, match_stream_url, record_match_event_stream,
+)
 from web_api import auth
+
+
+def get_scoring_events_path() -> Path:
+    """Where the day's scoring system messages are saved (next to the log file), for the debug page"""
+    return Path(log_filename).parent / f"scoring_events_{datetime.now().strftime('%Y-%m-%d')}.jsonl"
 
 
 def get_rsync_path() -> str:
@@ -221,6 +229,10 @@ class MatchBoxCore:
 
         # Teams at the event, for the photo page's team picker (settings list + scoring system)
         self.event_teams: TeamDirectory = TeamDirectory(self.config)
+
+        # Every scoring system message, for the Scoring Events debug page
+        self.scoring_events: ScoringEventLog = ScoringEventLog(get_scoring_events_path)
+        self._match_stream_task: asyncio.Task[None] | None = None
 
     def register_status_callback(self, callback: Callable[[dict[str, object]], None]) -> None:
         """Register a callback to be notified of status changes"""
@@ -777,15 +789,22 @@ class MatchBoxCore:
             await self._run_without_scoring_system()
             return
 
-        ftc_ws_url = f"ws://{self.config.scoring_host}:{self.config.scoring_port}/stream/display/command/?code={self.config.event_code}"
+        host, port, code = self.config.scoring_host, self.config.scoring_port, self.config.event_code
+        ftc_ws_url = display_stream_url(host, port, code)
         logger.info(f"Connecting to FTC WebSocket: {ftc_ws_url}")
         logger.info(f"Field-scene mapping: {json.dumps(self.config.field_scene_mapping, indent=2)}")
 
         self.running = True
         self.notify_status_change()
+        # The match event stream is only recorded (Scoring Events debug page), never acted on
+        self._match_stream_task = asyncio.create_task(
+            record_match_event_stream(match_stream_url(host, port, code), self.scoring_events, lambda: self.running))
+        self.scoring_events.set_stream_state(STREAM_DISPLAY, False, ftc_ws_url)
+        display_error = ""
         try:
             async with websockets.client.connect(ftc_ws_url) as websocket:
                 self.ftc_websocket = websocket
+                self.scoring_events.set_stream_state(STREAM_DISPLAY, True, ftc_ws_url)
                 logger.info("Connected to FTC scoring system WebSocket")
                 self.notify_status_change()
 
@@ -798,7 +817,8 @@ class MatchBoxCore:
                     try:
                         message = await asyncio.wait_for(websocket.recv(), timeout=0.5)
                         backlog_count += 1
-                        # Just discard these messages without processing
+                        # Not processed, only recorded for the debug page
+                        _ = self.scoring_events.add(STREAM_DISPLAY, message, backlog=True)
                     except asyncio.TimeoutError:
                         # No more messages in backlog, continue waiting
                         continue
@@ -811,6 +831,7 @@ class MatchBoxCore:
                     message = ""
                     try:
                         message = await asyncio.wait_for(websocket.recv(), timeout=1.0)
+                        _ = self.scoring_events.add(STREAM_DISPLAY, message)
                         data: dict[str, object] = cast(dict[str, object], json.loads(message))
 
                         # Fire Bitfocus Companion actions (queued; never blocks or raises)
@@ -867,11 +888,14 @@ class MatchBoxCore:
         except asyncio.CancelledError:
             pass  # Normal cancellation from stop_matchbox
         except websockets.exceptions.ConnectionClosed:
+            display_error = "Connection closed"
             logger.error("Connection to FTC scoring system closed. Check server and event code.")
         except Exception as e:
+            display_error = str(e) or type(e).__name__
             if self.running:
                 logger.error(f"WebSocket error: {e}")
         finally:
+            self.scoring_events.set_stream_state(STREAM_DISPLAY, False, ftc_ws_url, display_error)
             await self.stop_monitoring()
 
     async def _run_without_scoring_system(self) -> None:
@@ -1488,6 +1512,11 @@ class MatchBoxCore:
         was_running = self.running
         self.running = False
 
+        # Stop recording the match event stream
+        task, self._match_stream_task = self._match_stream_task, None
+        if task is not None and not task.done():
+            _ = task.cancel()
+
         # Close FTC WebSocket
         if self.ftc_websocket and not self.ftc_websocket.closed:
             await self.ftc_websocket.close()
@@ -1786,6 +1815,16 @@ class MatchBoxGUI:
             "Companion without a scoring system or OBS. Without the scoring system there are no match events;",
             "without OBS there is no scene switching and no match clips. The event code is still needed.",
         ])).grid(row=8, column=0, columnspan=4, sticky=tk.W, pady=(10, 0))
+
+        ttk.Button(conn_frame, text="Show scoring system events (debug page)", command=self.open_scoring_events).grid(
+            row=9, column=0, columnspan=4, sticky=tk.W, pady=(10, 0))
+
+    def open_scoring_events(self) -> None:
+        """Open the web admin's Scoring Events page: every scoring system message with its full data"""
+        import webbrowser
+        assert self.matchbox is not None
+        self.matchbox.ensure_web_server()
+        _ = webbrowser.open(f"http://localhost:{self.config.web_port}/admin/#scoring")
 
     def create_scene_mapping_tab(self, notebook: ttk.Notebook) -> None:
         """Create scene mapping tab"""

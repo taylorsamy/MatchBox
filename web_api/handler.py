@@ -200,6 +200,17 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                 self.send_json(self._photos_payload())
                 return
 
+            if path == '/api/scoring-events':
+                # Scoring Events debug page: every scoring system message after ?after=<seq>
+                query = parse_qs(parsed.query)
+                try:
+                    after = max(0, int(query.get('after', ['0'])[0]))
+                    limit = max(1, min(1000, int(query.get('limit', ['500'])[0])))
+                except ValueError:
+                    after, limit = 0, 500
+                self.send_json(self._core.scoring_events.snapshot(after, limit))
+                return
+
             if path == '/api/config':
                 self.send_json(self._core.get_config_dict())
                 return
@@ -340,6 +351,11 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                     self.send_json({'ok': True, 'count': count})
                 except Exception as e:
                     self.send_json({'ok': False, 'error': str(e)}, 500)
+                return
+
+            if path == '/api/scoring-events/clear':
+                self._core.scoring_events.clear()
+                self.send_json({'ok': True})
                 return
 
             if path == '/api/photos/download-model':

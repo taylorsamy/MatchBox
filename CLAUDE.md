@@ -32,7 +32,7 @@ Note: There is no test suite.
 
 **Type checking:**
 ```bash
-basedpyright matchbox.py matchbox-cli.py matchbox-sync.py build.py web_api/ local_video_processor.py companion.py robot_photos.py team_list.py
+basedpyright matchbox.py matchbox-cli.py matchbox-sync.py build.py web_api/ local_video_processor.py companion.py robot_photos.py team_list.py scoring_events.py
 ```
 
 The project uses **basedpyright** in strict mode. When writing or modifying code:
@@ -62,6 +62,8 @@ The project uses **basedpyright** in strict mode. When writing or modifying code
 **robot_photos.py** - Robot photo pipeline. `RobotPhotoProcessor` stores uploads under `<clips_dir>/robot_photos/` (`originals/`, `processed/<key>.png`, `thumbs/`), where a photo's key is `<team>` or, with the `robot_photo_alliance_colors` option (two photos per team), `<team>-red` / `<team>-blue` (`photo_key()`, `PHOTO_KEY_RE`; jobs, status and listing are per key). It processes them one at a time on a worker thread: EXIF rotate, background removal through `onnxruntime` (`BackgroundRemover`; models in `MODEL_SPECS` with per-model input size/normalisation; default `birefnet-512`, low-resource `u2net`; downloaded lazily to `~/.u2net`, SHA-256 pinned; memory arena off; released after 10 idle minutes), then `RobotPhotoProcessor._clean_up()`: people removal (`people_mask()`: YOLOX-S person boxes + `u2net_human_seg`, the `HELPER_SPECS`/`PEOPLE_MODELS`; skipped with a logged warning if unavailable), `keep_main_subject()` (largest blob only, plus big pieces right next to it; pure numpy run-length connected components, no OpenCV), a second model pass on a crop around the robot (`zoom_box()`), limited to near the first result (`limit_to_near()`), then crop to subject and fit onto a fixed transparent canvas. Pillow/numpy/onnxruntime are imported lazily; without the model/onnxruntime photos are still resized and flagged `bg_removed: false`. Model choices and the clean-up steps are backed by `experiments/background_removal/` (`benchmark.py` compares models; `cleanup.py` is round 3, the clean-up on real event photos)
 
 **team_list.py** - Event team list for the photo page's team picker. `TeamDirectory.get()` merges the `robot_photo_teams` setting (`number name` per line) with a best-effort, cached, background fetch of the scoring system's `/api/v1/events/<code>/teams/` (+ `/teams/<n>/` for names; several response shapes accepted, since that API is only documented in the scoring software's Swagger page). Never blocks on the network
+
+**scoring_events.py** - Scoring Events debug page backend. FTC Live has two undocumented WebSocket streams: the display command stream (`/stream/display/command/?code=`, `type`/`params`; MatchBox acts on it in `monitor_ftc_websocket()`) and the match event stream (`/api/v2/stream/?code=`, `updateType`/`payload`, `MATCH_LOAD/START/ABORT/COMMIT/POST`...; `record_match_event_stream()` only records it, reconnecting with backoff). `ScoringEventLog` keeps every message from both (latest 1000 in memory, a per-type summary of the JSON field paths seen, and `scoring_events_<date>.jsonl` next to the log file); served at `/api/scoring-events?after=<seq>` and shown on the web admin's Scoring Events tab (`/admin/#scoring`)
 
 **web_api/** - Web server components:
 - `handler.py` - HTTP request handler with REST API routes, admin UI static file serving, and session-cookie authentication
@@ -94,7 +96,7 @@ FTC Scoring WebSocket → MatchBoxCore → OBS Scene Switch
 ### Threading Model
 
 - Main thread: Tkinter GUI event loop
-- Background thread: asyncio event loop for WebSocket monitoring
+- Background thread: asyncio event loop for WebSocket monitoring (the scoring system's display command stream, plus a task recording its match event stream)
 - Web server: ThreadingHTTPServer with multi-threaded request handling
 - WebSocket server: Separate daemon thread with its own asyncio event loop
 - Companion: one daemon worker thread draining a queue of HTTP requests
