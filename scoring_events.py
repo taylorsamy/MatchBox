@@ -7,8 +7,8 @@ FTC Live has two WebSocket streams for an event:
   audience display is told to show (``SHOW_PREVIEW``, ``SHOW_MATCH``, ``START_MATCH`` ...,
   with the details the display needs).  MatchBox acts on this one.
 - the **match event** stream, ``/api/v2/stream/?code=<event>``: the match lifecycle
-  (``MATCH_LOAD``, ``MATCH_START``, ``MATCH_ABORT``, ``MATCH_COMMIT`` ...), used by other FTC OBS
-  tools.  MatchBox only records it, so the two can be compared.
+  (``MATCH_LOAD``, ``MATCH_START``, ``MATCH_ABORT``, ``MATCH_COMMIT``, ``MATCH_POST`` ...), used by
+  other FTC OBS tools.  MatchBox records it, and the match overlay shows ``MATCH_POST`` results.
 
 Neither stream is documented, so every message from both is kept: the latest ``MAX_EVENTS``
 in memory for the debug page (``ScoringEventLog.since()``), a per-type summary of which fields
@@ -32,7 +32,7 @@ import websockets.client
 logger = logging.getLogger("matchbox")
 
 STREAM_DISPLAY = "display"  # /stream/display/command/ - MatchBox acts on it
-STREAM_MATCH = "match_events"  # /api/v2/stream/ - recorded only
+STREAM_MATCH = "match_events"  # /api/v2/stream/ - recorded; MATCH_POST feeds the match overlay
 STREAM_LABELS: dict[str, str] = {STREAM_DISPLAY: "Display commands", STREAM_MATCH: "Match events"}
 MAX_EVENTS = 1000
 MAX_PATHS = 200  # per event type, so a huge or odd message can't bloat the summary
@@ -210,10 +210,12 @@ class ScoringEventLog:
             self._summary.clear()
 
 
-async def record_match_event_stream(url: str, log: ScoringEventLog, keep_running: Callable[[], bool]) -> None:
+async def record_match_event_stream(url: str, log: ScoringEventLog, keep_running: Callable[[], bool],
+                                    on_message: Callable[[object], object] | None = None) -> None:
     """Listen to FTC Live's match event stream and record every message.  Reconnects until stopped.
 
-    Only records: MatchBox doesn't act on these events.  Never raises (except cancellation)."""
+    ``on_message`` gets each message's parsed JSON (the match overlay uses ``MATCH_POST``); a
+    failure in it is logged, never stops the recording.  Never raises (except cancellation)."""
     delay = 2.0
     last_error = ""
     announced = False
@@ -232,7 +234,12 @@ async def record_match_event_stream(url: str, log: ScoringEventLog, keep_running
                             message = await asyncio.wait_for(ws.recv(), timeout=1.0)
                         except asyncio.TimeoutError:
                             continue
-                        _ = log.add(STREAM_MATCH, message)
+                        event = log.add(STREAM_MATCH, message)
+                        if on_message is not None and event.data is not None:
+                            try:
+                                _ = on_message(event.data)
+                            except Exception as e:
+                                logger.warning(f"Could not use match event {event.type}: {e}")
             except asyncio.CancelledError:
                 raise
             except Exception as e:

@@ -466,14 +466,14 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                 self._send_redirect('match.html')  # relative, so it also works behind a relay prefix
                 return
             if path == '/overlays/api/match':
-                # Latest previewed match (?field=N: the latest on that field), with robot photo URLs
-                from match_lineup import lineup_payload
+                # Latest match preview or result (?field=N: the latest on that field), with robot photo URLs
+                from match_lineup import overlay_payload
                 field: int | None = None
                 try:
                     field = int(query['field'][0]) if query.get('field', [''])[0] else None
                 except ValueError:
                     pass
-                self.send_json(lineup_payload(self._core.match_lineup.get(field), self._robot_photo_url))
+                self.send_json(overlay_payload(self._core.match_lineup.get(field), self._robot_photo_url))
                 return
             self.path = path[len('/overlays'):]
             self._serve_admin_static(self._web_overlays_dir)

@@ -86,7 +86,7 @@ There's no default password: until you set one, other devices can't log in. Chan
 The admin page's **Scoring Events** tab (or **Show scoring system events** on the desktop app's Connection Settings tab) shows every message the FTC scoring system sends, with its full data, to help decide which events MatchBox should react to:
 
 - **Display commands** (`/stream/display/command/`): what the audience display is told to show. MatchBox switches scenes and cuts clips from these.
-- **Match events** (`/api/v2/stream/`): the match lifecycle (load, start, abort, commit, post). MatchBox only records these, for comparison.
+- **Match events** (`/api/v2/stream/`): the match lifecycle (load, start, abort, commit, post). MatchBox uses `MATCH_POST` for the match overlay's results and records the rest.
 
 The page lists each event type seen with every field that appeared in it, and the events themselves (newest first, click one for its full JSON). You can filter by stream or type, download what's shown as JSON, or clear it. Messages arrive while MatchBox is running; the ones replayed right after connecting are marked "backlog". Everything is also saved to `scoring_events_<date>.jsonl` next to the MatchBox log file.
 
@@ -121,13 +121,16 @@ Companion calls never delay scene switching or clipping: if Companion is unreach
 
 MatchBox removes the background, drops stray objects that aren't part of the robot (like a loose ball on the floor), and fits the robot onto a fixed-size transparent canvas (1200 × 900 by default).
 
-**Match lineup overlay.** MatchBox includes a full-screen overlay for an OBS Browser Source (1920×1080) at `http://ftcvideo.local/overlays/match.html` (the Robot Photos tab shows the exact link). It shows the next match's red and blue teams, with their numbers, names and robot photos. Red teams get their red-sign photo, blue teams their blue-sign photo, or the team's single photo if that's all there is. Red robots face right and blue robots face left, so they face each other across the middle. It changes by itself, with a slide-in animation, whenever the scorekeeper shows a match preview on the audience display (`SHOW_PREVIEW`), while MatchBox is running. Options, added to the URL:
+**Match lineup overlay.** MatchBox includes a full-screen overlay for an OBS Browser Source (1920×1080) at `http://ftcvideo.local/overlays/match.html` (the Robot Photos tab shows the exact link). It shows the next match's red and blue teams, with their numbers, names and robot photos. Red teams get their red-sign photo, blue teams their blue-sign photo, or the team's single photo if that's all there is. Red robots face right and blue robots face left, so they face each other across the middle. It changes by itself, with a slide-in animation, whenever the scorekeeper shows a match preview on the audience display (`SHOW_PREVIEW`), while MatchBox is running.
+
+When the match's results are posted (`MATCH_POST`), it switches to the result: "Red Alliance Wins" or "Blue Alliance Wins", both scores with the winner's larger, the winning alliance's robots, and the background turns the winner's colour. A tie shows both alliances on the red/blue background. The results don't name the teams, so they come from that match's preview: if MatchBox wasn't running when the match was previewed, only the score is shown. The next preview switches back to the lineup. Options, added to the URL:
 
 - `?field=1`: only follow matches on field 1 (use one source per field)
 - `event=Event Name`: a line under the title; `title=...` changes the title; `match=0` hides the match name
 - `logo=<image url>`: a corner logo; `watermark=<image url>`: a faint image in the middle
 - `transparent=1`: no background
-- `redTeam1=10298&redName1=...&blueTeam1=...` (up to 3 per alliance): a fixed lineup instead of following the scoring system
+- `results=0`: never switch to the result screen (lineups only)
+- `redTeam1=10298&redName1=...&blueTeam1=...` (up to 3 per alliance): a fixed lineup instead of following the scoring system. Add `redScore=62&blueScore=68` to show it as a result, e.g. to try the look
 
 **Using the photos (e.g. in an overlay):** every photo is named after its team number.
 

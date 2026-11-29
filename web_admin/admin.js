@@ -701,7 +701,7 @@ function renderScoringStreams(streams, file) {
         name.className = 'name';
         const dot = document.createElement('span');
         dot.className = 'dot' + (st.connected ? ' on' : '');
-        name.append(dot, (st.label || SCORING_STREAM_LABELS[key]) + (key === 'display' ? ' (MatchBox acts on these)' : ' (recorded only)'));
+        name.append(dot, (st.label || SCORING_STREAM_LABELS[key]) + (key === 'display' ? ' (MatchBox acts on these)' : ' (match results for the overlay)'));
         const url = document.createElement('code');
         url.textContent = st.url || 'Not connected yet: press Start';
         card.append(name, url);

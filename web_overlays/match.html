@@ -12,15 +12,22 @@
     teams (else the team's single photo). Red robots face right and blue robots face left, so they
     face each other across the middle.
 
+    When the match's scores are posted (MATCH_POST), it shows the result: the winning alliance's
+    robots and both scores on the winner's colour (a tie shows both alliances). The next preview
+    switches back to the lineup.
+
     URL options (all optional):
       field=1             only follow matches on this field (one overlay per field)
       title=Match Lineup  title text
       event=...           a line under the title, e.g. the event name
       match=0             hide the match name line
+      results=0           don't switch to the result screen (lineups only)
       logo=<url>          corner logo image;  watermark=<url>  faint centre image
       transparent=1       no background (to put the lineup over another source)
       redTeam1..3, blueTeam1..3, redName1..3, blueName1..3, redRobot1..3, blueRobot1..3
                           a fixed lineup instead of following the scoring system
+      redScore=62&blueScore=68 (&winner=blue)
+                          with a fixed lineup: show it as a result (to try the look)
   -->
   <style>
     @font-face { font-family: 'Barlow Condensed'; font-weight: 600; font-display: swap; src: url('fonts/barlow-condensed-600.woff2') format('woff2'); }
@@ -61,9 +68,15 @@
         var(--blue-b) 56%, var(--blue-a) 100%);
       overflow: hidden;
     }
+    /* Results: the background fades to the winning alliance's colour */
+    .bg-win { position: absolute; inset: 0; opacity: 0; transition: opacity 0.9s ease; }
+    #bg-win-red  { background: linear-gradient(92deg, var(--red-a) 0%, var(--red-b) 50%, var(--red-a) 100%); }
+    #bg-win-blue { background: linear-gradient(92deg, var(--blue-a) 0%, var(--blue-b) 50%, var(--blue-a) 100%); }
+    body.win-red #bg-win-red, body.win-blue #bg-win-blue { opacity: 1; }
     #bg::before {
       content: '';
       position: absolute;
+      z-index: 1;
       inset: -10vh;
       background-image:
         repeating-linear-gradient(-38deg,
@@ -82,6 +95,7 @@
     #bg::after {
       content: '';
       position: absolute;
+      z-index: 2;
       inset: 0;
       background:
         radial-gradient(ellipse 60vw 90vh at 50% 50%, rgba(10,8,30,0.22) 0%, transparent 60%),
@@ -240,6 +254,52 @@
     }
     .robot-wrap img.placeholder { max-height: 70%; filter: none; }
 
+    /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  RESULTS  ━ */
+    /* Final score: red on the left, blue on the right, the winner's score larger and brighter. */
+    #score {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 3vw;
+      margin-top: 1.6vh;
+      animation: titleIn 0.55s ease-out 0.15s both;
+    }
+    #score[hidden] { display: none; }
+    .score { display: flex; align-items: baseline; gap: 1.2vw; opacity: 0.6; transition: opacity 0.4s; }
+    .score.winner { opacity: 1; }
+    .score .value {
+      font-size: clamp(40px, 11vh, 190px);
+      font-weight: 900;
+      line-height: 0.9;
+      text-shadow: 0 0.3vh 1vh rgba(0,0,0,0.5);
+    }
+    .score.winner .value {
+      font-size: clamp(52px, 14vh, 240px);
+      text-shadow: 0 0 2.4vh rgba(255,255,255,0.45), 0 0.3vh 1vh rgba(0,0,0,0.5);
+    }
+    .score .label {
+      font-size: clamp(14px, 3vh, 52px);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.3vh;
+    }
+    .score-sep { font-size: clamp(30px, 8vh, 140px); font-weight: 700; opacity: 0.6; }
+    body.results.no-robots #score { margin-top: 12vh; }
+    body.results.no-robots #cards::before { display: none; }
+
+    /* The winning alliance's robots, side by side, each with its number and name below */
+    #cards.winners { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 0 3vw; padding-top: 1vh; }
+    #cards.winners::before { display: none; }
+    .card.winner-card { flex-direction: column; justify-content: flex-end; gap: 1.2vh; }
+    .card.winner-card .robot-wrap { width: 100%; min-height: 0; }
+    .card.winner-card .team-info { max-width: 100%; text-align: center; }
+    @keyframes robotWin {
+      0%   { transform: translateY(6vh) scale(0.6); opacity: 0; }
+      70%  { opacity: 1; }
+      100% { transform: translateY(0) scale(1); opacity: 1; }
+    }
+    .card.winner-card .robot-wrap img { animation: robotWin 0.8s cubic-bezier(.2,.85,.25,1.2) both; }
+
     /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  CORNER LOGO  ━ */
     #corner-logo {
       position: absolute;
@@ -262,7 +322,7 @@
 </head>
 <body>
 
-  <div id="bg"></div>
+  <div id="bg"><div class="bg-win" id="bg-win-red"></div><div class="bg-win" id="bg-win-blue"></div></div>
   <div id="bg-burst"></div>
   <div id="watermark" hidden></div>
 
@@ -271,6 +331,11 @@
       <div id="title">Match Lineup</div>
       <div class="sub" id="event-sub"></div>
       <div class="sub" id="match-sub"></div>
+      <div id="score" hidden>
+        <div class="score" id="score-red"><span class="label">Red</span><span class="value"></span></div>
+        <div class="score-sep">&ndash;</div>
+        <div class="score" id="score-blue"><span class="value"></span><span class="label">Blue</span></div>
+      </div>
     </div>
     <div id="cards"></div>
   </div>
@@ -285,8 +350,11 @@
     const POLL_MS = 1000;
     const field = get('field', '');
     const showMatch = get('match', '1') !== '0';
+    const showResults = get('results', '1') !== '0';
+    const lineupTitle = get('title', 'Match Lineup');
+    const WIN_TITLES = { red: 'Red Alliance Wins', blue: 'Blue Alliance Wins', tie: 'Tie' };
 
-    document.getElementById('title').textContent = get('title', 'Match Lineup');
+    document.getElementById('title').textContent = lineupTitle;
     document.getElementById('event-sub').textContent = get('event', '');
     if (get('transparent', '0') === '1') document.body.classList.add('transparent');
     const watermark = get('watermark', '');
@@ -301,7 +369,7 @@
       document.getElementById('corner-logo').hidden = false;
     }
 
-    // ── Rendering ────────────────────────────────────────────────────────────
+    // ── Building blocks ──────────────────────────────────────────────────────
     function robotImage(alliance, team) {
       const img = document.createElement('img');
       img.alt = team && team.number ? (alliance + ' alliance robot ' + team.number) : '';
@@ -319,11 +387,7 @@
       return img;
     }
 
-    function card(alliance, row, team) {
-      const el = document.createElement('div');
-      el.className = 'card side-' + alliance;
-      el.style.gridRow = String(row + 1);
-      el.style.gridColumn = alliance === 'red' ? '1' : '2';
+    function teamInfo(team) {
       const info = document.createElement('div');
       info.className = 'team-info';
       const number = document.createElement('div');
@@ -333,6 +397,16 @@
       name.className = 'team-name';
       name.textContent = team && team.name ? team.name : '';
       info.append(number, name);
+      return info;
+    }
+
+    // Lineup card: red on the left with its robot next to the centre, blue mirrored
+    function card(alliance, row, team) {
+      const el = document.createElement('div');
+      el.className = 'card side-' + alliance;
+      el.style.gridRow = String(row + 1);
+      el.style.gridColumn = alliance === 'red' ? '1' : '2';
+      const info = teamInfo(team);
       const wrap = document.createElement('div');
       wrap.className = 'robot-wrap';
       const img = robotImage(alliance, team);
@@ -344,11 +418,50 @@
       return el;
     }
 
-    function render(lineup) {
+    // Results card: a winning robot with its number and name below
+    function winnerCard(alliance, index, team) {
+      const el = document.createElement('div');
+      el.className = 'card winner-card';
+      const wrap = document.createElement('div');
+      wrap.className = 'robot-wrap';
+      const img = robotImage(alliance, team);
+      wrap.append(img);
+      const info = teamInfo(team);
+      img.style.animationDelay = (0.35 + 0.2 * index) + 's';
+      info.style.animationDelay = (0.75 + 0.2 * index) + 's';
+      el.append(wrap, info);
+      return el;
+    }
+
+    function matchText(match, fallback) {
+      let text = (match && (match.name || match.short_name)) || fallback || '';
+      const f = match && match.field;
+      if (f > 0) text += (text ? ' · ' : '') + 'Field ' + f;
+      return showMatch ? text : '';
+    }
+
+    function setScreen(mode, winner) {
+      document.body.classList.toggle('results', mode === 'results');
+      document.body.classList.toggle('win-red', mode === 'results' && winner === 'red');
+      document.body.classList.toggle('win-blue', mode === 'results' && winner === 'blue');
+      document.body.classList.remove('no-robots');
+      // Replay the title's entrance for the new screen
+      const block = document.getElementById('title-block');
+      block.style.animation = 'none';
+      void block.offsetWidth;
+      block.style.animation = '';
+    }
+
+    // ── The next match: red and blue teams ───────────────────────────────────
+    function renderLineup(lineup) {
+      setScreen('lineup');
+      document.getElementById('title').textContent = lineupTitle;
+      document.getElementById('score').hidden = true;
       const red = lineup ? lineup.red : [];
       const blue = lineup ? lineup.blue : [];
       const rows = Math.max(red.length, blue.length, lineup ? 1 : 2);
       const cards = document.getElementById('cards');
+      cards.className = '';
       cards.textContent = '';
       for (let r = 1; r < rows; r++) {
         const line = document.createElement('div');
@@ -359,28 +472,53 @@
       for (let r = 0; r < rows; r++) {
         cards.append(card('red', r, red[r]), card('blue', r, blue[r]));
       }
-      let matchText = '';
-      if (lineup && lineup.match) {
-        matchText = lineup.match.name || lineup.match.short_name || '';
-        if (lineup.match.field > 0) matchText += (matchText ? ' · ' : '') + 'Field ' + lineup.match.field;
-      }
-      document.getElementById('match-sub').textContent = showMatch ? matchText : '';
+      document.getElementById('match-sub').textContent = lineup ? matchText(lineup.match) : '';
     }
 
-    // Photos for a team from the scoring system: MatchBox already picked the right one
+    // ── A finished match: the winners and the score ──────────────────────────
+    function renderResults(lineup, results) {
+      const winner = results.winner;
+      setScreen('results', winner);
+      document.getElementById('title').textContent = WIN_TITLES[winner] || WIN_TITLES.tie;
+      document.getElementById('score').hidden = false;
+      for (const alliance of ['red', 'blue']) {
+        const box = document.getElementById('score-' + alliance);
+        box.querySelector('.value').textContent = String(results[alliance + '_score']);
+        box.classList.toggle('winner', winner === alliance);
+      }
+      const match = lineup ? lineup.match : { short_name: results.short_name, field: results.field };
+      document.getElementById('match-sub').textContent = matchText(match, results.short_name);
+
+      const cards = document.getElementById('cards');
+      cards.textContent = '';
+      if (!lineup) {
+        // MatchBox didn't see this match's preview, so it doesn't know the teams: just the score
+        cards.className = '';
+        document.body.classList.add('no-robots');
+      } else if (winner === 'tie') {
+        // Nobody won: both alliances, as in the lineup
+        cards.className = '';
+        const rows = Math.max(lineup.red.length, lineup.blue.length, 1);
+        for (let r = 0; r < rows; r++) cards.append(card('red', r, lineup.red[r]), card('blue', r, lineup.blue[r]));
+      } else {
+        cards.className = 'winners';
+        lineup[winner].forEach((team, i) => cards.append(winnerCard(winner, i, team)));
+      }
+    }
+
+    // Photos from the scoring system's lineup: MatchBox already picked each team's
     function withPhotos(lineup) {
       if (!lineup) return null;
       const add = (t) => ({ number: t.number, name: t.name, photos: [t.photo] });
       return { match: lineup.match, red: lineup.red.map(add), blue: lineup.blue.map(add) };
     }
 
-    // ── A fixed lineup from the URL (redTeam1=...) ───────────────────────────
-    function manualLineup() {
+    // ── A fixed lineup (and optionally a result) from the URL ────────────────
+    function manualScreen() {
       const keys = [...p.keys()];
-      if (!keys.some((k) => /^(red|blue)Team\d$/.test(k))) return null;
+      if (!keys.some((k) => /^(red|blue)(Team|Robot)\d$/.test(k) || k === 'redScore' || k === 'blueScore')) return null;
       const alliance = (color) => {
         const teams = [];
-        const cap = color.charAt(0).toUpperCase() + color.slice(1);
         for (let n = 1; n <= 3; n++) {
           const number = get(color + 'Team' + n, '');
           const robot = get(color + 'Robot' + n, '');
@@ -395,7 +533,17 @@
         }
         return teams;
       };
-      return { match: { name: get('matchName', '') }, red: alliance('red'), blue: alliance('blue') };
+      const lineup = { match: { name: get('matchName', '') }, red: alliance('red'), blue: alliance('blue') };
+      if (!p.has('redScore') && !p.has('blueScore')) return { mode: 'lineup', lineup: lineup };
+      const red = parseInt(get('redScore', '0'), 10) || 0;
+      const blue = parseInt(get('blueScore', '0'), 10) || 0;
+      const winner = (get('winner', '') || (red === blue ? 'tie' : red > blue ? 'red' : 'blue')).toLowerCase();
+      return { mode: 'results', lineup: lineup, results: { red_score: red, blue_score: blue, winner: winner } };
+    }
+
+    function show(screen) {
+      if (screen.mode === 'results' && screen.results) renderResults(screen.lineup, screen.results);
+      else renderLineup(screen.lineup);
     }
 
     // ── Follow the scoring system ─────────────────────────────────────────────
@@ -405,23 +553,26 @@
         const res = await fetch('api/match' + (field ? '?field=' + encodeURIComponent(field) : ''), { cache: 'no-store' });
         if (res.ok) {
           const data = await res.json();
-          const key = JSON.stringify(data.lineup);
-          if (key !== shown) {  // a new match (or a new photo): show it, replaying the entrance
+          const mode = data.mode === 'results' && !showResults ? null : (data.mode || 'lineup');
+          const key = JSON.stringify([mode, data.lineup, data.results]);
+          // A new screen (or a new photo): show it, replaying the entrance. With results=0 a result
+          // is skipped and the lineup stays.
+          if (mode && key !== shown) {
             shown = key;
-            render(withPhotos(data.lineup));
+            show({ mode: mode, lineup: withPhotos(data.lineup), results: data.results });
           }
         }
       } catch (e) {
-        // MatchBox restarting or a network blip: keep showing the last lineup
+        // MatchBox restarting or a network blip: keep showing the last screen
       }
       setTimeout(poll, POLL_MS);
     }
 
-    const manual = manualLineup();
+    const manual = manualScreen();
     if (manual) {
-      render(manual);
+      show(manual);
     } else {
-      render(null);
+      renderLineup(null);
       poll();
     }
   })();

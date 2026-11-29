@@ -90,7 +90,7 @@ from local_video_processor import LocalVideoProcessor
 from companion import CompanionClient
 from robot_photos import RobotPhotoProcessor
 from team_list import TeamDirectory
-from match_lineup import LineupStore
+from match_lineup import Lineup, LineupStore, MatchResult
 from scoring_events import (
     STREAM_DISPLAY, ScoringEventLog, display_stream_url, match_stream_url, record_match_event_stream,
 )
@@ -800,9 +800,9 @@ class MatchBoxCore:
 
         self.running = True
         self.notify_status_change()
-        # The match event stream is only recorded (Scoring Events debug page), never acted on
-        self._match_stream_task = asyncio.create_task(
-            record_match_event_stream(match_stream_url(host, port, code), self.scoring_events, lambda: self.running))
+        # The match event stream: recorded (Scoring Events debug page); its MATCH_POST results go to the overlay
+        self._match_stream_task = asyncio.create_task(record_match_event_stream(
+            match_stream_url(host, port, code), self.scoring_events, lambda: self.running, self._on_match_event))
         self.scoring_events.set_stream_state(STREAM_DISPLAY, False, ftc_ws_url)
         display_error = ""
         try:
@@ -845,7 +845,7 @@ class MatchBoxCore:
 
                         # Match lineup overlay follows SHOW_PREVIEW
                         lineup = self.match_lineup.update(data)
-                        if lineup is not None:
+                        if isinstance(lineup, Lineup):
                             logger.info(f"Match preview: {lineup.match_name or lineup.short_name} "
                                         + f"(red {', '.join(t.number for t in lineup.red)}; "
                                         + f"blue {', '.join(t.number for t in lineup.blue)})")
@@ -910,6 +910,14 @@ class MatchBoxCore:
         finally:
             self.scoring_events.set_stream_state(STREAM_DISPLAY, False, ftc_ws_url, display_error)
             await self.stop_monitoring()
+
+    def _on_match_event(self, data: object) -> None:
+        """A match event stream message: posted results go to the match overlay"""
+        result = self.match_lineup.update(data)
+        if isinstance(result, MatchResult):
+            teams = " (teams from the match preview)" if result.lineup else " (teams unknown: no preview seen)"
+            logger.info(f"Match results: {result.short_name or result.number} red {result.red_score}, "
+                        + f"blue {result.blue_score}, winner {result.winner}{teams}")
 
     async def _run_without_scoring_system(self) -> None:
         """Stay running (web server, photos, admin page, OBS if connected) until stopped, with no match events"""

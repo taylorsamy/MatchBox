@@ -371,7 +371,7 @@
 <div class="tab-content" id="tab-scoring">
     <div class="form-section">
         <h2>Scoring System Events</h2>
-        <p class="form-hint" style="margin-left:0; margin-bottom:12px;">Every message from the FTC scoring system, with its full data, to work out which events to use. MatchBox acts on the <b>display commands</b> stream; the <b>match events</b> stream is only recorded here, for comparison. Messages arrive while MatchBox is running (Start), including the backlog of old messages sent right after connecting. Everything is also saved to <code id="scoring-file">--</code>.</p>
+        <p class="form-hint" style="margin-left:0; margin-bottom:12px;">Every message from the FTC scoring system, with its full data, to work out which events to use. MatchBox acts on the <b>display commands</b> stream (scene switching, clips, the match overlay's lineup); from the <b>match events</b> stream it uses only <code>MATCH_POST</code>, for the match overlay's results. Messages arrive while MatchBox is running (Start), including the backlog of old messages sent right after connecting. Everything is also saved to <code id="scoring-file">--</code>.</p>
         <div id="scoring-streams" class="scoring-streams"></div>
     </div>
 
