@@ -468,6 +468,7 @@ async function stopTunnel() {
 function updatePhotosUrl() {
     showPageUrls('photos-url', '/photos/');
     showPageUrls('overlay-url', '/overlays/match.html');
+    showPageUrls('overlay-full-url', '/overlays/match.html?fullscreen=1');
 }
 
 function showPageUrls(id, path) {

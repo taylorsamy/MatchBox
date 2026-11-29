@@ -17,11 +17,16 @@ previews a match on the audience display, with both alliances' teams::
      "payload": {"redScore": 62, "blueScore": 68, "winner": "BLUE", "number": 10,
                  "shortName": "Q10", "field": 1, "type": "ApiV2UpdateMatchResultsPayload"}}
 
-``MATCH_POST`` doesn't name the teams, so they come from that match's earlier preview (matched
-by short name, e.g. ``Q10``; recent previews are kept for that).
+**During the match** - ``SHOW_MATCH`` (either stream) puts the match on screen, and the match
+start (``MATCH_START`` on the match event stream, or ``START_MATCH`` on the display stream,
+whichever comes first) starts its timer; ``MATCH_ABORT`` stops it.  The overlay counts the
+match's periods down from the start time MatchBox received.
 
-``LineupStore`` keeps the latest of the two, overall and per field: a new preview replaces a
-result and the other way round.  ``overlay_payload()`` turns it into the overlay's JSON, with each
+``MATCH_POST`` and ``SHOW_MATCH`` don't name the teams, so they come from that match's earlier
+preview (matched by short name, e.g. ``Q10``; recent previews are kept for that), else the latest
+preview on that field.
+
+``LineupStore`` keeps the latest screen - preview, match or result - overall and per field.  ``overlay_payload()`` turns it into the overlay's JSON, with each
 team's robot photo for its alliance: the red-sign photo (``<team>-red.png``) for red teams and the
 blue-sign one for blue teams, else the team's single photo (``<team>.png``).
 """
@@ -31,7 +36,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, cast
 
 ALLIANCES: tuple[str, ...] = ("red", "blue")
@@ -71,7 +76,51 @@ class MatchResult:
     received: float
 
 
-Screen = Lineup | MatchResult
+@dataclass(frozen=True)
+class LiveMatch:
+    """A match on screen (``SHOW_MATCH``): before its start, running, or aborted."""
+    short_name: str
+    number: int
+    field: int
+    match_name: str
+    lineup: Lineup | None  # the match's preview, if MatchBox saw it
+    shown_at: float
+    started_at: float | None = None  # when MatchBox received the match start (its clock)
+    aborted_at: float | None = None
+
+    @property
+    def key(self) -> str:
+        return _match_key(self.short_name, self.number) if (self.short_name or self.number) else ""
+
+
+Screen = Lineup | MatchResult | LiveMatch
+SHOW_MATCH_TYPES: tuple[str, ...] = ("SHOW_MATCH",)
+START_TYPES: tuple[str, ...] = ("MATCH_START", "START_MATCH")  # match event / display command stream
+ABORT_TYPES: tuple[str, ...] = ("MATCH_ABORT", "ABORT_MATCH")
+
+
+@dataclass(frozen=True)
+class _MatchInfo:
+    kind: str
+    short_name: str
+    number: int
+    field: int
+    match_name: str
+
+
+def _match_info(data: object) -> _MatchInfo | None:
+    """Kind and match of a message from either stream: ``type``/``params`` (display commands)
+    or ``updateType``/``payload`` (match events)."""
+    if not isinstance(data, dict):
+        return None
+    message = cast(dict[str, object], data)
+    kind = message.get("updateType") or message.get("type")
+    if not isinstance(kind, str):
+        return None
+    body = message.get("payload") if "updateType" in message else message.get("params")
+    b = cast(dict[str, object], body) if isinstance(body, dict) else {}
+    return _MatchInfo(kind, _str(b.get("shortName")), _int(b.get("number")),
+                      _int(b.get("field"), _int(message.get("field"))), _str(b.get("matchName")))
 
 
 def _int(value: object, default: int = 0) -> int:
@@ -178,11 +227,13 @@ class LineupStore:
         self._by_field: dict[int, Screen] = {}
         self._previews: OrderedDict[str, Lineup] = OrderedDict()  # match key -> its latest preview
 
-    def update(self, data: object) -> Screen | None:
-        """Take a message from either scoring system stream; returns what changed, if anything.
+    def update(self, data: object, backlog: bool = False) -> Screen | None:
+        """Take a message from either scoring system stream; returns the new screen if it changed.
 
-        A display command ``SHOW_PREVIEW`` shows that match's lineup; a match event
-        ``MATCH_POST`` shows that match's result."""
+        ``SHOW_PREVIEW`` shows that match's lineup, ``SHOW_MATCH`` the match itself, whose timer
+        starts at ``MATCH_START`` / ``START_MATCH`` and stops at ``MATCH_ABORT``, and
+        ``MATCH_POST`` shows its result.  From the ``backlog`` replayed on connecting (old
+        commands) only previews are taken."""
         lineup = parse_preview(data)
         if lineup is not None:
             with self._lock:
@@ -205,7 +256,71 @@ class LineupStore:
                                          result.ts, result.received)
                 self._show(result)
             return result
+
+        info = None if backlog else _match_info(data)
+        if info is None:
+            return None
+        with self._lock:
+            if info.kind in SHOW_MATCH_TYPES:
+                return self._show_match(info)
+            if info.kind in START_TYPES:
+                return self._start(info)
+            if info.kind in ABORT_TYPES:
+                return self._abort(info)
         return None
+
+    def _live(self, info: _MatchInfo) -> LiveMatch | None:
+        """The match on screen that ``info`` is about (same field, and same match if it says)."""
+        screen = self._by_field.get(info.field) if info.field else self._latest
+        if not isinstance(screen, LiveMatch):
+            return None
+        key = _match_key(info.short_name, info.number) if (info.short_name or info.number) else ""
+        return screen if not key or not screen.key or key == screen.key else None
+
+    def _lineup_for(self, info: _MatchInfo) -> Lineup | None:
+        if info.short_name or info.number:
+            preview = self._previews.get(_match_key(info.short_name, info.number))
+            if preview is not None:
+                return preview
+        for preview in reversed(self._previews.values()):  # else the latest preview on that field
+            if not info.field or preview.field == info.field:
+                return preview
+        return None
+
+    def _show_match(self, info: _MatchInfo) -> LiveMatch | None:
+        if self._live(info) is not None:
+            return None  # already on screen (e.g. SHOW_MATCH from both streams)
+        lineup = self._lineup_for(info)
+        live = LiveMatch(
+            short_name=info.short_name or (lineup.short_name if lineup else ""),
+            number=info.number or (lineup.number if lineup else 0),
+            field=info.field or (lineup.field if lineup else 0),
+            match_name=info.match_name or (lineup.match_name if lineup else ""),
+            lineup=lineup,
+            shown_at=time.time(),
+        )
+        self._show(live)
+        return live
+
+    def _start(self, info: _MatchInfo) -> LiveMatch | None:
+        live = self._live(info)
+        if live is None:  # started without being shown first
+            live = self._show_match(info)
+            if live is None:
+                return None
+        if live.started_at is not None and live.aborted_at is None:
+            return None  # already running (the start comes on both streams)
+        live = replace(live, started_at=time.time(), aborted_at=None)
+        self._show(live)
+        return live
+
+    def _abort(self, info: _MatchInfo) -> LiveMatch | None:
+        live = self._live(info)
+        if live is None or live.aborted_at is not None:
+            return None
+        live = replace(live, aborted_at=time.time())
+        self._show(live)
+        return live
 
     def _show(self, screen: Screen) -> None:
         self._latest = screen
@@ -235,16 +350,26 @@ def _lineup_dict(lineup: Lineup, photo_url: Callable[[str, str], str | None]) ->
 def overlay_payload(screen: Screen | None, photo_url: Callable[[str, str], str | None]) -> dict[str, object]:
     """JSON for the overlay.  ``photo_url(team, alliance)`` gives a robot photo URL or None.
 
-    ``mode`` is "lineup" (``lineup`` set), "results" (``results`` set, and ``lineup`` too when the
-    match's preview was seen) or "none"."""
+    ``mode`` is "lineup" (``lineup`` set), "match" (``match`` set: the match on screen, with its
+    start time; ``lineup`` too when known), "results" (``results`` set, and ``lineup`` when known)
+    or "none".  ``now`` is MatchBox's clock, so the overlay can run the timer on the same clock."""
+    payload: dict[str, object] = {"mode": "none", "lineup": None, "results": None, "match": None, "now": time.time()}
     if isinstance(screen, Lineup):
-        return {"mode": "lineup", "lineup": _lineup_dict(screen, photo_url), "results": None}
-    if isinstance(screen, MatchResult):
-        return {
-            "mode": "results",
-            "lineup": _lineup_dict(screen.lineup, photo_url) if screen.lineup else None,
-            "results": {"short_name": screen.short_name, "number": screen.number, "field": screen.field,
-                        "red_score": screen.red_score, "blue_score": screen.blue_score, "winner": screen.winner,
-                        "ts": screen.ts, "received": screen.received},
-        }
-    return {"mode": "none", "lineup": None, "results": None}
+        payload.update(mode="lineup", lineup=_lineup_dict(screen, photo_url))
+    elif isinstance(screen, LiveMatch):
+        payload.update(
+            mode="match",
+            lineup=_lineup_dict(screen.lineup, photo_url) if screen.lineup else None,
+            match={"short_name": screen.short_name, "number": screen.number, "field": screen.field,
+                   "name": screen.match_name, "shown_at": screen.shown_at, "started_at": screen.started_at,
+                   "aborted_at": screen.aborted_at},
+        )
+    elif isinstance(screen, MatchResult):
+        payload.update(
+            mode="results",
+            lineup=_lineup_dict(screen.lineup, photo_url) if screen.lineup else None,
+            results={"short_name": screen.short_name, "number": screen.number, "field": screen.field,
+                     "red_score": screen.red_score, "blue_score": screen.blue_score, "winner": screen.winner,
+                     "ts": screen.ts, "received": screen.received},
+        )
+    return payload

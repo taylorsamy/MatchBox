@@ -90,7 +90,7 @@ from local_video_processor import LocalVideoProcessor
 from companion import CompanionClient
 from robot_photos import RobotPhotoProcessor
 from team_list import TeamDirectory
-from match_lineup import Lineup, LineupStore, MatchResult
+from match_lineup import LineupStore, LiveMatch, Lineup, MatchResult, Screen
 from scoring_events import (
     STREAM_DISPLAY, ScoringEventLog, display_stream_url, match_stream_url, record_match_event_stream,
 )
@@ -824,7 +824,7 @@ class MatchBoxCore:
                         # Not acted on, only recorded for the debug page...
                         event = self.scoring_events.add(STREAM_DISPLAY, message, backlog=True)
                         # ...but the latest preview is the match on screen now: show it on the overlay
-                        _ = self.match_lineup.update(event.data)
+                        _ = self.match_lineup.update(event.data, backlog=True)
                     except asyncio.TimeoutError:
                         # No more messages in backlog, continue waiting
                         continue
@@ -844,11 +844,7 @@ class MatchBoxCore:
                         self.companion.handle_message(data)
 
                         # Match lineup overlay follows SHOW_PREVIEW
-                        lineup = self.match_lineup.update(data)
-                        if isinstance(lineup, Lineup):
-                            logger.info(f"Match preview: {lineup.match_name or lineup.short_name} "
-                                        + f"(red {', '.join(t.number for t in lineup.red)}; "
-                                        + f"blue {', '.join(t.number for t in lineup.blue)})")
+                        self._log_overlay_screen(self.match_lineup.update(data))
 
                         if data.get("type") == "SHOW_PREVIEW" or data.get("type") == "SHOW_MATCH":
                             # Extract field number
@@ -912,12 +908,27 @@ class MatchBoxCore:
             await self.stop_monitoring()
 
     def _on_match_event(self, data: object) -> None:
-        """A match event stream message: posted results go to the match overlay"""
-        result = self.match_lineup.update(data)
-        if isinstance(result, MatchResult):
-            teams = " (teams from the match preview)" if result.lineup else " (teams unknown: no preview seen)"
-            logger.info(f"Match results: {result.short_name or result.number} red {result.red_score}, "
-                        + f"blue {result.blue_score}, winner {result.winner}{teams}")
+        """A match event stream message: show, start, abort and posted results go to the match overlay"""
+        self._log_overlay_screen(self.match_lineup.update(data))
+
+    @staticmethod
+    def _log_overlay_screen(screen: Screen | None) -> None:
+        """Log what the match overlay switched to, if anything"""
+        if isinstance(screen, Lineup):
+            logger.info(f"Match preview: {screen.match_name or screen.short_name} "
+                        + f"(red {', '.join(t.number for t in screen.red)}; blue {', '.join(t.number for t in screen.blue)})")
+        elif isinstance(screen, LiveMatch):
+            name = screen.short_name or screen.match_name or "match"
+            if screen.aborted_at is not None:
+                logger.info(f"⏱️ Match {name} aborted: overlay timer stopped")
+            elif screen.started_at is not None:
+                logger.info(f"⏱️ Match {name} started: overlay timer running")
+            else:
+                logger.info(f"Match {name} on screen" + ("" if screen.lineup else " (teams unknown: no preview seen)"))
+        elif isinstance(screen, MatchResult):
+            teams = " (teams from the match preview)" if screen.lineup else " (teams unknown: no preview seen)"
+            logger.info(f"Match results: {screen.short_name or screen.number} red {screen.red_score}, "
+                        + f"blue {screen.blue_score}, winner {screen.winner}{teams}")
 
     async def _run_without_scoring_system(self) -> None:
         """Stay running (web server, photos, admin page, OBS if connected) until stopped, with no match events"""
@@ -2148,8 +2159,8 @@ class MatchBoxGUI:
                       "Photos are saved as robot_photos/processed/<team>.png in the event's clips folder, or <team>-red.png and",
                       "<team>-blue.png with two photos per team (also served at /photos/img/processed/... for overlays). They are",
                       "not uploaded by Sync. Without a PIN anyone on the network can upload. Reprocess applies size/model changes.",
-                      f"Match lineup overlay (OBS Browser Source, 1920x1080): http://{self.config.mdns_name}:{self.config.web_port}"
-                      + "/overlays/match.html - follows the scorekeeper's match previews.",
+                      f"Match overlay (OBS Browser Source, 1920x1080): http://{self.config.mdns_name}:{self.config.web_port}"
+                      + "/overlays/match.html (add ?fullscreen=1 when there's no camera underneath).",
                   ]),
                   foreground="gray").grid(row=4, column=0, columnspan=2, sticky=tk.W, pady=(8, 0))
 
