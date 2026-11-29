@@ -125,6 +125,8 @@ MatchBox removes the background, drops stray objects that aren't part of the rob
 
 During the match it clears away so the field camera underneath shows through, and the teams line up along the bottom: red robots bottom-left, blue robots bottom-right, and in the middle the match timer with the current period. It appears when the scorekeeper shows the match (`SHOW_MATCH`). The timer starts at the match start (`MATCH_START`) and counts down 0:30 **Autonomous**, 0:07 **Transition**, then 2:00 **TeleOp**, whose last minute is **Flowers**. `MATCH_ABORT` stops it. Put the browser source above your camera source in OBS. The timer runs on MatchBox's clock, so it stays right even if OBS is on another computer.
 
+**Full-screen version** (no camera): `http://ftcvideo.local/overlays/match.html?fullscreen=1`. The lineup and results are the same, but during the match the background stays and the match fills the screen: red robots down the left, blue robots down the right, and a large timer with the period in the middle.
+
 When the match's results are posted (`MATCH_POST`), it switches to the result: "Red Alliance Wins" or "Blue Alliance Wins", both scores with the winner's larger, the winning alliance's robots, and the background turns the winner's colour. A tie shows both alliances on the red/blue background. The results don't name the teams, so they come from that match's preview: if MatchBox wasn't running when the match was previewed, only the score is shown. The next preview switches back to the lineup. Options, added to the URL:
 
 - `?field=1`: only follow matches on field 1 (use one source per field)
@@ -132,7 +134,7 @@ When the match's results are posted (`MATCH_POST`), it switches to the result: "
 - `logo=<image url>`: a corner logo; `watermark=<image url>`: a faint image in the middle
 - `transparent=1`: no background
 - `results=0`: never switch to the result screen; `timer=0`: never switch to the match screen
-- `matchBackground=1`: keep the background during the match, if nothing is underneath
+- `fullscreen=1`: the full-screen version (see above); `matchBackground=1`: keep the background behind the bottom bar
 - `auto=30&transition=7&teleop=120&endgameAt=60`: the periods' lengths in seconds, and when, in TeleOp's countdown, the last part starts. `autoLabel`, `transitionLabel`, `teleopLabel`, `endgameLabel` (default `Flowers`), `readyLabel`, `overLabel` and `abortedLabel` rename them, e.g. for next season's game
 - `redTeam1=10298&redName1=...&blueTeam1=...` (up to 3 per alliance): a fixed lineup instead of following the scoring system. Add `redScore=62&blueScore=68` to show it as a result, or `elapsed=95&freeze=1` to show the match screen 95 seconds in, e.g. to try the look
 

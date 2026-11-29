@@ -29,7 +29,10 @@
       match=0             hide the match name line
       results=0           don't switch to the result screen
       timer=0             don't switch to the match screen (no timer)
-      matchBackground=1   keep the background during the match (nothing underneath to show)
+      fullscreen=1        full-screen version for when there's no camera: during the match the
+                          background stays, with red robots down the left, blue down the right
+                          and a large timer in the middle
+      matchBackground=1   keep the background behind the bottom bar during the match
       auto=30 transition=7 teleop=120 endgameAt=60
                           period lengths in seconds; endgameAt: when, in TeleOp's countdown, the
                           last part starts
@@ -448,6 +451,47 @@
     }
     #bar-match:empty { display: none; }
 
+    /* Full-screen version (?fullscreen=1, no camera underneath): the background stays and the
+       match fills the screen - red robots down the left, blue down the right, facing the large
+       timer in the middle. */
+    body.fullscreen #match-bar {
+      top: 0;
+      height: 100vh;
+      grid-template-columns: 1fr minmax(34vw, auto) 1fr;
+      gap: 2vw;
+      padding: 4vh 2.5vw;
+      transform: scale(0.96);
+      opacity: 0;
+      transition: opacity 0.6s ease, transform 0.6s ease;
+    }
+    body.fullscreen.mode-match #match-bar { transform: none; opacity: 1; }
+    body.fullscreen .bar-side {
+      background: none;
+      flex-direction: column;
+      justify-content: space-evenly;
+      align-items: stretch;
+      gap: 3vh;
+      padding: 0;
+    }
+    body.fullscreen .bar-team { flex: 1 1 0; width: 100%; height: auto; }
+    body.fullscreen .bar-team .robot-wrap img { filter: drop-shadow(0 0.6vh 1.2vh rgba(0,0,0,0.55)); }
+    body.fullscreen .bar-number { font-size: clamp(26px, 6.2vh, 100px); }
+    body.fullscreen .bar-name { font-size: clamp(11px, 1.9vh, 30px); margin-top: 0.4vh; }
+    body.fullscreen .bar-center {
+      align-self: center;
+      gap: 1.8vh;
+      padding: 4vh 3vw 3.4vh;
+      border-radius: 2vh;
+      border-top-width: 0.8vh;
+      background: rgba(8, 10, 22, 0.62);
+      box-shadow: 0 0 8vh rgba(0,0,0,0.35);
+    }
+    body.fullscreen #phase { font-size: clamp(20px, 5vh, 86px); padding: 0.4vh 2.6vh; border-radius: 1vh; }
+    body.fullscreen #clock { font-size: clamp(80px, 27vh, 460px); line-height: 0.88; }
+    body.fullscreen #progress { height: 1.6vh; border-radius: 0.8vh; }
+    body.fullscreen .progress-mark { width: 0.35vh; }
+    body.fullscreen #bar-match { font-size: clamp(14px, 2.6vh, 44px); }
+
     /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  CORNER LOGO  ━ */
     #corner-logo {
       position: absolute;
@@ -527,6 +571,8 @@
       aborted: get('abortedLabel', 'Match Aborted'),
     };
     if (get('matchBackground', '0') === '1') document.body.classList.add('keep-bg');
+    // Full-screen version: no camera underneath, so the match screen keeps the background
+    if (get('fullscreen', '0') === '1') document.body.classList.add('fullscreen', 'keep-bg');
 
     document.getElementById('title').textContent = lineupTitle;
     document.getElementById('event-sub').textContent = get('event', '');

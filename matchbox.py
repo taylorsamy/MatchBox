@@ -2159,8 +2159,8 @@ class MatchBoxGUI:
                       "Photos are saved as robot_photos/processed/<team>.png in the event's clips folder, or <team>-red.png and",
                       "<team>-blue.png with two photos per team (also served at /photos/img/processed/... for overlays). They are",
                       "not uploaded by Sync. Without a PIN anyone on the network can upload. Reprocess applies size/model changes.",
-                      f"Match lineup overlay (OBS Browser Source, 1920x1080): http://{self.config.mdns_name}:{self.config.web_port}"
-                      + "/overlays/match.html - follows the scorekeeper's match previews.",
+                      f"Match overlay (OBS Browser Source, 1920x1080): http://{self.config.mdns_name}:{self.config.web_port}"
+                      + "/overlays/match.html (add ?fullscreen=1 when there's no camera underneath).",
                   ]),
                   foreground="gray").grid(row=4, column=0, columnspan=2, sticky=tk.W, pady=(8, 0))
 
