@@ -63,6 +63,15 @@ def get_web_admin_dir() -> Path:
     return Path(__file__).parent.parent / 'web_admin'
 
 
+def get_web_overlays_dir() -> Path:
+    """Get path to web_overlays static files directory (OBS browser-source overlays)"""
+    if getattr(sys, 'frozen', False):
+        meipass = getattr(sys, '_MEIPASS', None)
+        if isinstance(meipass, str):
+            return Path(meipass) / 'web_overlays'
+    return Path(__file__).parent.parent / 'web_overlays'
+
+
 def get_web_photos_dir() -> Path:
     """Get path to web_photos static files directory (the robot photo capture page)"""
     if getattr(sys, 'frozen', False):
@@ -85,6 +94,7 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
         _clips_dir: str = clips_directory
         _web_admin_dir: str = str(get_web_admin_dir())
         _web_photos_dir: str = str(get_web_photos_dir())
+        _web_overlays_dir: str = str(get_web_overlays_dir())
         path: str
 
         def __init__(self, request: socket.socket, client_address: tuple[str, int], server: BaseServer) -> None:
@@ -183,6 +193,14 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                 return
             if path.startswith('/photos/'):
                 self._handle_photos_get(path, parse_qs(parsed.query))
+                return
+
+            # Overlays for OBS browser sources: open to the local network too (OBS may run elsewhere)
+            if path == '/overlays':
+                self._send_redirect('overlays/match.html')
+                return
+            if path.startswith('/overlays/'):
+                self._handle_overlays_get(path, parse_qs(parsed.query))
                 return
 
             # Auth check for /admin/*, /api/*, and /obs-web/*
@@ -441,6 +459,44 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                               'problem': teams.problem, 'loading': teams.loading},
                 'photos': photos,
             }
+
+        def _handle_overlays_get(self, path: str, query: dict[str, list[str]]) -> None:
+            """GET /overlays/... : overlay pages, their fonts/assets, and the match lineup JSON"""
+            if path in ('/overlays/', '/overlays/match'):
+                self._send_redirect('match.html')  # relative, so it also works behind a relay prefix
+                return
+            if path == '/overlays/api/match':
+                # Latest previewed match (?field=N: the latest on that field), with robot photo URLs
+                from match_lineup import lineup_payload
+                field: int | None = None
+                try:
+                    field = int(query['field'][0]) if query.get('field', [''])[0] else None
+                except ValueError:
+                    pass
+                self.send_json(lineup_payload(self._core.match_lineup.get(field), self._robot_photo_url))
+                return
+            self.path = path[len('/overlays'):]
+            self._serve_admin_static(self._web_overlays_dir)
+
+        def _robot_photo_url(self, team: str, alliance: str) -> str | None:
+            """A team's processed robot photo for an alliance, relative to /overlays/: the photo with that
+            alliance's signs, else the team's single photo.  None if there is neither."""
+            from robot_photos import PhotoRejected, normalize_team
+            if not self._core.config.robot_photos_enabled:
+                return None
+            try:
+                number = normalize_team(team)
+            except PhotoRejected:
+                return None  # e.g. test match teams "-1"
+            for key in (f"{number}-{alliance}", number):
+                image = self._core.robot_photos.image_path('processed', key)
+                if image is not None:
+                    try:
+                        version = int(image.stat().st_mtime)
+                    except OSError:
+                        continue
+                    return f"../photos/img/processed/{key}.png?v={version}"  # ?v=: a retake shows at once
+            return None
 
         def _handle_photos_get(self, path: str, query: dict[str, list[str]]) -> None:
             """GET /photos/... : the capture page, JSON API and processed images"""

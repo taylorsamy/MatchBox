@@ -466,14 +466,19 @@ async function stopTunnel() {
 
 // --- Robot photos ---
 function updatePhotosUrl() {
-    const el = document.getElementById('photos-url');
+    showPageUrls('photos-url', '/photos/');
+    showPageUrls('overlay-url', '/overlays/match.html');
+}
+
+function showPageUrls(id, path) {
+    const el = document.getElementById(id);
     if (!el) return;
     const prefix = getRelayPrefix() || '';
-    const urls = [`${window.location.origin}${prefix}/photos/`];
+    const urls = [`${window.location.origin}${prefix}${path}`];
     const name = getVal('cfg-mdns-name');
     const port = parseInt(getVal('cfg-web-port')) || 80;
     if (!prefix && name) {
-        const mdns = `http://${name}${port === 80 ? '' : ':' + port}/photos/`;
+        const mdns = `http://${name}${port === 80 ? '' : ':' + port}${path}`;
         if (!urls.includes(mdns)) urls.push(mdns);
     }
     el.textContent = '';
