@@ -12,6 +12,12 @@
     teams (else the team's single photo). Red robots face right and blue robots face left, so they
     face each other across the middle.
 
+    During the match (SHOW_MATCH) the lineup and background clear away, so a camera source
+    underneath shows through, and the teams line up along the bottom: red robots bottom-left,
+    blue bottom-right, and in the middle the match timer and the current period. The timer runs
+    from the match start (MATCH_START): 0:30 Autonomous, 0:07 Transition, then 2:00 TeleOp, whose
+    last minute is "Flowers"; MATCH_ABORT stops it.
+
     When the match's scores are posted (MATCH_POST), it shows the result: the winning alliance's
     robots and both scores on the winner's colour (a tie shows both alliances). The next preview
     switches back to the lineup.
@@ -21,13 +27,23 @@
       title=Match Lineup  title text
       event=...           a line under the title, e.g. the event name
       match=0             hide the match name line
-      results=0           don't switch to the result screen (lineups only)
+      results=0           don't switch to the result screen
+      timer=0             don't switch to the match screen (no timer)
+      matchBackground=1   keep the background during the match (nothing underneath to show)
+      auto=30 transition=7 teleop=120 endgameAt=60
+                          period lengths in seconds; endgameAt: when, in TeleOp's countdown, the
+                          last part starts
+      autoLabel=Autonomous transitionLabel=Transition teleopLabel=TeleOp endgameLabel=Flowers
+      readyLabel=Ready overLabel=Match Over abortedLabel=Match Aborted
+                          the period names shown with the timer
       logo=<url>          corner logo image;  watermark=<url>  faint centre image
       transparent=1       no background (to put the lineup over another source)
       redTeam1..3, blueTeam1..3, redName1..3, blueName1..3, redRobot1..3, blueRobot1..3
                           a fixed lineup instead of following the scoring system
       redScore=62&blueScore=68 (&winner=blue)
                           with a fixed lineup: show it as a result (to try the look)
+      elapsed=95 (&freeze=1)
+                          with a fixed lineup: show the match screen that far into the match
   -->
   <style>
     @font-face { font-family: 'Barlow Condensed'; font-weight: 600; font-display: swap; src: url('fonts/barlow-condensed-600.woff2') format('woff2'); }
@@ -45,14 +61,15 @@
 
     *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
 
+    html { background: transparent; }  /* body's colour covers the page; transparent during the match */
     html, body {
       width: 100vw;
       height: 100vh;
       overflow: hidden;
-      background: #0c1730;
       font-family: 'Barlow Condensed', 'Arial Narrow', Arial, sans-serif;
       color: var(--white);
     }
+    body { background: #0c1730; }
     body.transparent { background: transparent; }
     body.transparent #bg, body.transparent #bg-burst { display: none; }
 
@@ -300,6 +317,137 @@
     }
     .card.winner-card .robot-wrap img { animation: robotWin 0.8s cubic-bezier(.2,.85,.25,1.2) both; }
 
+    /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  DURING THE MATCH  ━ */
+    /* The lineup and the background clear away, so a camera source underneath shows through,
+       and the teams line up along the bottom: red robots bottom-left, blue bottom-right, and the
+       match timer with the current period in the middle. */
+    body { transition: background-color 0.6s ease; }
+    #bg, #bg-burst, #watermark, #app, #corner-logo { transition: opacity 0.6s ease; }
+    body.mode-match #app, body.mode-match #corner-logo { opacity: 0; }
+    body.mode-match:not(.keep-bg) { background-color: transparent; }
+    body.mode-match:not(.keep-bg) #bg,
+    body.mode-match:not(.keep-bg) #bg-burst,
+    body.mode-match:not(.keep-bg) #watermark { opacity: 0; }
+
+    #match-bar {
+      position: fixed;
+      left: 0; right: 0; bottom: 0;
+      height: 25vh;
+      z-index: 3;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: stretch;
+      transform: translateY(110%);
+      transition: transform 0.7s cubic-bezier(.2,.85,.25,1.05);
+      --phase: #5c6370;
+    }
+    body.mode-match #match-bar { transform: translateY(0); }
+    #match-bar[data-phase="auto"]       { --phase: #f5a623; }
+    #match-bar[data-phase="transition"] { --phase: #8a93a3; }
+    #match-bar[data-phase="teleop"]     { --phase: #27ae60; }
+    #match-bar[data-phase="endgame"]    { --phase: #e8438f; }
+    #match-bar[data-phase="aborted"]    { --phase: #e53935; }
+
+    .bar-side { display: flex; align-items: flex-end; gap: 1.2vw; padding: 1.2vh 1.6vw 1.4vh; min-width: 0; }
+    .bar-side.red  { justify-content: flex-start; background: linear-gradient(90deg, rgba(125,20,32,0.96) 0%, rgba(201,36,47,0.9) 70%, rgba(201,36,47,0.55) 100%); }
+    .bar-side.blue { justify-content: flex-end;   background: linear-gradient(270deg, rgba(12,33,72,0.96) 0%, rgba(23,64,122,0.9) 70%, rgba(23,64,122,0.55) 100%); }
+    .bar-team {
+      flex: 0 1 15vw;
+      min-width: 0;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    /* The photo takes whatever height the number and name leave */
+    .bar-team .robot-wrap { position: relative; width: 100%; height: auto; flex: 1 1 0; min-height: 0; }
+    .bar-team .robot-wrap img {
+      position: absolute;
+      inset: 0;
+      margin: auto;
+      max-width: 100%;
+      max-height: 100%;
+      filter: drop-shadow(0 0.4vh 0.8vh rgba(0,0,0,0.6));
+    }
+    .bar-team .robot-wrap img.placeholder { max-height: 80%; filter: none; }
+    .bar-number, .bar-name { flex: none; }
+    .bar-number {
+      font-size: clamp(18px, 4.2vh, 72px);
+      font-weight: 900;
+      line-height: 1;
+      text-shadow: 0 0.25vh 0.8vh rgba(0,0,0,0.6);
+    }
+    .bar-name {
+      max-width: 100%;
+      font-size: clamp(10px, 1.5vh, 26px);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.12vh;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      opacity: 0.9;
+    }
+    @keyframes barTeamIn {
+      from { opacity: 0; transform: translateY(5vh) scale(0.85); }
+      to   { opacity: 1; transform: none; }
+    }
+    .bar-team { animation: barTeamIn 0.6s ease-out both; }
+
+    .bar-center {
+      min-width: 27vw;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 0.6vh;
+      padding: 1.4vh 2.4vw 1.6vh;
+      background: linear-gradient(180deg, rgba(14,16,30,0.94), rgba(8,9,18,0.98));
+      border-top: 0.45vh solid var(--phase);
+      transition: border-color 0.4s;
+    }
+    #phase {
+      font-size: clamp(14px, 2.7vh, 46px);
+      font-weight: 900;
+      text-transform: uppercase;
+      letter-spacing: 0.3vh;
+      padding: 0.2vh 1.6vh;
+      border-radius: 0.6vh;
+      background: var(--phase);
+      transition: background-color 0.4s;
+      white-space: nowrap;
+    }
+    @keyframes phaseIn {
+      0%   { transform: scale(1.3); filter: brightness(1.7); }
+      100% { transform: scale(1); filter: none; }
+    }
+    #phase.pulse { animation: phaseIn 0.7s ease-out; }
+    #clock {
+      font-size: clamp(40px, 10.5vh, 180px);
+      font-weight: 900;
+      line-height: 0.92;
+      font-variant-numeric: tabular-nums;
+      text-shadow: 0 0.3vh 1vh rgba(0,0,0,0.6);
+    }
+    #progress {
+      position: relative;
+      width: 100%;
+      height: 1vh;
+      border-radius: 0.5vh;
+      overflow: hidden;
+      background: rgba(255,255,255,0.14);
+    }
+    #progress-fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--phase); transition: background-color 0.4s; }
+    .progress-mark { position: absolute; top: 0; bottom: 0; width: 0.25vh; background: rgba(255,255,255,0.75); }
+    #bar-match {
+      font-size: clamp(10px, 1.6vh, 28px);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.2vh;
+      opacity: 0.75;
+    }
+    #bar-match:empty { display: none; }
+
     /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  CORNER LOGO  ━ */
     #corner-logo {
       position: absolute;
@@ -342,6 +490,17 @@
 
   <div id="corner-logo" hidden><img alt=""></div>
 
+  <div id="match-bar">
+    <div class="bar-side red" id="bar-red"></div>
+    <div class="bar-center">
+      <div id="phase">Ready</div>
+      <div id="clock">0:30</div>
+      <div id="progress"><div id="progress-fill"></div></div>
+      <div id="bar-match"></div>
+    </div>
+    <div class="bar-side blue" id="bar-blue"></div>
+  </div>
+
   <script>
   (function () {
     const p = new URLSearchParams(location.search);
@@ -353,6 +512,21 @@
     const showResults = get('results', '1') !== '0';
     const lineupTitle = get('title', 'Match Lineup');
     const WIN_TITLES = { red: 'Red Alliance Wins', blue: 'Blue Alliance Wins', tie: 'Tie' };
+
+    // Match timer: period lengths (seconds) and names; endgameAt is when, in TeleOp's countdown,
+    // the last part of the match starts (this season: flowers can be scored)
+    const num = (k, d) => { const v = parseFloat(get(k, '')); return isFinite(v) && v >= 0 ? v : d; };
+    const showTimer = get('timer', '1') !== '0';
+    const DUR = { auto: num('auto', 30), transition: num('transition', 7), teleop: num('teleop', 120) };
+    const ENDGAME_AT = Math.min(num('endgameAt', 60), DUR.teleop);
+    const TOTAL = DUR.auto + DUR.transition + DUR.teleop;
+    const PHASE_LABELS = {
+      ready: get('readyLabel', 'Ready'), auto: get('autoLabel', 'Autonomous'),
+      transition: get('transitionLabel', 'Transition'), teleop: get('teleopLabel', 'TeleOp'),
+      endgame: get('endgameLabel', 'Flowers'), over: get('overLabel', 'Match Over'),
+      aborted: get('abortedLabel', 'Match Aborted'),
+    };
+    if (get('matchBackground', '0') === '1') document.body.classList.add('keep-bg');
 
     document.getElementById('title').textContent = lineupTitle;
     document.getElementById('event-sub').textContent = get('event', '');
@@ -441,6 +615,8 @@
     }
 
     function setScreen(mode, winner) {
+      document.body.classList.toggle('mode-match', mode === 'match');
+      if (mode !== 'match') stopTimer();
       document.body.classList.toggle('results', mode === 'results');
       document.body.classList.toggle('win-red', mode === 'results' && winner === 'red');
       document.body.classList.toggle('win-blue', mode === 'results' && winner === 'blue');
@@ -506,6 +682,109 @@
       }
     }
 
+    // ── During the match: teams along the bottom, the timer in the middle ────
+    let clockOffset = 0;      // MatchBox's clock minus this browser's (seconds), from each poll
+    let live = null;          // {started_at, aborted_at, frozen_at} while on the match screen
+    let ticker = null;
+    let barTeams = null;      // the lineup shown in the bar (rebuilt only when it changes)
+    let lastPhase = '';
+
+    function phaseAt(elapsed) {
+      if (elapsed < DUR.auto) return ['auto', DUR.auto - elapsed];
+      if (elapsed < DUR.auto + DUR.transition) return ['transition', DUR.auto + DUR.transition - elapsed];
+      if (elapsed < TOTAL) {
+        const left = TOTAL - elapsed;
+        return [left <= ENDGAME_AT ? 'endgame' : 'teleop', left];
+      }
+      return ['over', 0];
+    }
+
+    function clockText(seconds) {
+      const s = Math.max(0, Math.ceil(seconds - 1e-6));
+      return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    }
+
+    function tick() {
+      if (!live) return;
+      let phase, left, elapsed = 0;
+      if (live.started_at == null) {
+        phase = 'ready'; left = DUR.auto;
+      } else {
+        const end = live.aborted_at != null ? live.aborted_at
+                  : live.frozen_at != null ? live.frozen_at : Date.now() / 1000 + clockOffset;
+        elapsed = Math.max(0, end - live.started_at);
+        [phase, left] = phaseAt(elapsed);
+        if (live.aborted_at != null) phase = 'aborted';
+      }
+      document.getElementById('match-bar').dataset.phase = phase;
+      document.getElementById('clock').textContent = clockText(left);
+      document.getElementById('progress-fill').style.width = (Math.min(1, elapsed / TOTAL) * 100) + '%';
+      if (phase !== lastPhase) {
+        const label = document.getElementById('phase');
+        label.textContent = PHASE_LABELS[phase] || phase;
+        label.classList.remove('pulse');
+        void label.offsetWidth;
+        if (lastPhase) label.classList.add('pulse');  // flash on each change of period
+        lastPhase = phase;
+      }
+    }
+
+    function stopTimer() {
+      if (ticker) clearInterval(ticker);
+      ticker = null;
+      live = null;
+      barTeams = null;
+      lastPhase = '';
+    }
+
+    function barTeam(alliance, team, index) {
+      const el = document.createElement('div');
+      el.className = 'bar-team';
+      el.style.animationDelay = (0.35 + 0.1 * index) + 's';
+      const wrap = document.createElement('div');
+      wrap.className = 'robot-wrap';
+      wrap.append(robotImage(alliance, team));
+      const number = document.createElement('div');
+      number.className = 'bar-number';
+      number.textContent = team && team.number ? team.number : '\u2014';
+      const name = document.createElement('div');
+      name.className = 'bar-name';
+      name.textContent = team && team.name ? team.name : '';
+      el.append(wrap, number, name);
+      return el;
+    }
+
+    function renderMatch(lineup, match) {
+      const entering = !document.body.classList.contains('mode-match');
+      setScreen('match');
+      live = { started_at: match.started_at, aborted_at: match.aborted_at, frozen_at: match.frozen_at };
+      const teamsKey = JSON.stringify(lineup);
+      if (entering || teamsKey !== barTeams) {  // the timer starting doesn't replay the teams' entrance
+        barTeams = teamsKey;
+        for (const alliance of ['red', 'blue']) {
+          const side = document.getElementById('bar-' + alliance);
+          side.textContent = '';
+          const teams = lineup ? lineup[alliance] : [];
+          (teams.length ? teams : [null, null]).forEach((t, i) => side.append(barTeam(alliance, t, i)));
+        }
+        // Period boundaries on the progress bar: end of autonomous, end of the transition, endgame
+        const progress = document.getElementById('progress');
+        progress.querySelectorAll('.progress-mark').forEach((m) => m.remove());
+        for (const at of [DUR.auto, DUR.auto + DUR.transition, TOTAL - ENDGAME_AT]) {
+          if (at <= 0 || at >= TOTAL) continue;
+          const mark = document.createElement('div');
+          mark.className = 'progress-mark';
+          mark.style.left = (at / TOTAL * 100) + '%';
+          progress.append(mark);
+        }
+      }
+      const info = lineup && lineup.match ? Object.assign({}, lineup.match, { field: match.field || lineup.match.field })
+                                          : { name: match.name, short_name: match.short_name, field: match.field };
+      document.getElementById('bar-match').textContent = matchText(info, match.short_name);
+      tick();
+      if (!ticker) ticker = setInterval(tick, 100);
+    }
+
     // Photos from the scoring system's lineup: MatchBox already picked each team's
     function withPhotos(lineup) {
       if (!lineup) return null;
@@ -516,7 +795,7 @@
     // ── A fixed lineup (and optionally a result) from the URL ────────────────
     function manualScreen() {
       const keys = [...p.keys()];
-      if (!keys.some((k) => /^(red|blue)(Team|Robot)\d$/.test(k) || k === 'redScore' || k === 'blueScore')) return null;
+      if (!keys.some((k) => /^(red|blue)(Team|Robot)\d$/.test(k) || ['redScore', 'blueScore', 'elapsed'].includes(k))) return null;
       const alliance = (color) => {
         const teams = [];
         for (let n = 1; n <= 3; n++) {
@@ -534,6 +813,13 @@
         return teams;
       };
       const lineup = { match: { name: get('matchName', '') }, red: alliance('red'), blue: alliance('blue') };
+      if (p.has('elapsed')) {
+        // The match screen, that many seconds into the match (freeze=1 holds the timer there)
+        const now = Date.now() / 1000;
+        const started = now - num('elapsed', 0);
+        return { mode: 'match', lineup: lineup,
+                 match: { started_at: started, aborted_at: null, frozen_at: get('freeze', '0') === '1' ? now : null } };
+      }
       if (!p.has('redScore') && !p.has('blueScore')) return { mode: 'lineup', lineup: lineup };
       const red = parseInt(get('redScore', '0'), 10) || 0;
       const blue = parseInt(get('blueScore', '0'), 10) || 0;
@@ -543,6 +829,7 @@
 
     function show(screen) {
       if (screen.mode === 'results' && screen.results) renderResults(screen.lineup, screen.results);
+      else if (screen.mode === 'match' && screen.match) renderMatch(screen.lineup, screen.match);
       else renderLineup(screen.lineup);
     }
 
@@ -553,13 +840,15 @@
         const res = await fetch('api/match' + (field ? '?field=' + encodeURIComponent(field) : ''), { cache: 'no-store' });
         if (res.ok) {
           const data = await res.json();
-          const mode = data.mode === 'results' && !showResults ? null : (data.mode || 'lineup');
-          const key = JSON.stringify([mode, data.lineup, data.results]);
-          // A new screen (or a new photo): show it, replaying the entrance. With results=0 a result
-          // is skipped and the lineup stays.
+          if (typeof data.now === 'number') clockOffset = data.now - Date.now() / 1000;
+          const skip = (data.mode === 'results' && !showResults) || (data.mode === 'match' && !showTimer);
+          const mode = skip ? null : (data.mode || 'lineup');
+          const key = JSON.stringify([mode, data.lineup, data.results, data.match]);
+          // A new screen (or a new photo): show it, replaying the entrance. With results=0 or
+          // timer=0 that screen is skipped and the previous one stays.
           if (mode && key !== shown) {
             shown = key;
-            show({ mode: mode, lineup: withPhotos(data.lineup), results: data.results });
+            show({ mode: mode, lineup: withPhotos(data.lineup), results: data.results, match: data.match });
           }
         }
       } catch (e) {
