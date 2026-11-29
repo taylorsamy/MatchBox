@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Match Lineup</title>
+  <!--
+    Match lineup overlay for an OBS Browser Source (1920x1080).
+
+    Follows the scoring system: when the scorekeeper previews a match on the audience display
+    (SHOW_PREVIEW), it shows that match's red and blue teams with their robot photos from
+    MatchBox's robot photo page: the red-sign photo for red teams and the blue-sign photo for blue
+    teams (else the team's single photo). Red robots face right and blue robots face left, so they
+    face each other across the middle.
+
+    URL options (all optional):
+      field=1             only follow matches on this field (one overlay per field)
+      title=Match Lineup  title text
+      event=...           a line under the title, e.g. the event name
+      match=0             hide the match name line
+      logo=<url>          corner logo image;  watermark=<url>  faint centre image
+      transparent=1       no background (to put the lineup over another source)
+      redTeam1..3, blueTeam1..3, redName1..3, blueName1..3, redRobot1..3, blueRobot1..3
+                          a fixed lineup instead of following the scoring system
+  -->
+  <style>
+    @font-face { font-family: 'Barlow Condensed'; font-weight: 600; font-display: swap; src: url('fonts/barlow-condensed-600.woff2') format('woff2'); }
+    @font-face { font-family: 'Barlow Condensed'; font-weight: 700; font-display: swap; src: url('fonts/barlow-condensed-700.woff2') format('woff2'); }
+    @font-face { font-family: 'Barlow Condensed'; font-weight: 900; font-display: swap; src: url('fonts/barlow-condensed-900.woff2') format('woff2'); }
+
+    :root {
+      /* Red alliance / blue alliance colours */
+      --red-a:  #7d1420;
+      --red-b:  #c9242f;
+      --blue-a: #0c2148;
+      --blue-b: #17407a;
+      --white:  #ffffff;
+    }
+
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #0c1730;
+      font-family: 'Barlow Condensed', 'Arial Narrow', Arial, sans-serif;
+      color: var(--white);
+    }
+    body.transparent { background: transparent; }
+    body.transparent #bg, body.transparent #bg-burst { display: none; }
+
+    /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  BACKGROUND  ━━ */
+    /* Diagonal red-alliance → blue-alliance split with a layered texture (crosshatched lines,
+       bolder accent streaks, a fine dot grid) and a radiating burst where the colours meet. */
+    #bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      background: linear-gradient(92deg,
+        var(--red-a) 0%, var(--red-b) 44%,
+        var(--blue-b) 56%, var(--blue-a) 100%);
+      overflow: hidden;
+    }
+    #bg::before {
+      content: '';
+      position: absolute;
+      inset: -10vh;
+      background-image:
+        repeating-linear-gradient(-38deg,
+          transparent 0, transparent 5.6vh,
+          rgba(255,255,255,0.05) 5.6vh, rgba(255,255,255,0.05) 6.1vh),
+        repeating-linear-gradient(38deg,
+          transparent 0, transparent 8.4vh,
+          rgba(255,255,255,0.03) 8.4vh, rgba(255,255,255,0.03) 8.9vh),
+        repeating-linear-gradient(-38deg,
+          transparent 0, transparent 22vh,
+          rgba(255,255,255,0.09) 22vh, rgba(255,255,255,0.09) 24.6vh,
+          transparent 24.6vh, transparent 46vh),
+        radial-gradient(circle, rgba(255,255,255,0.12) 0.16vh, transparent 0.16vh);
+      background-size: auto, auto, auto, 2.6vh 2.6vh;
+    }
+    #bg::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background:
+        radial-gradient(ellipse 60vw 90vh at 50% 50%, rgba(10,8,30,0.22) 0%, transparent 60%),
+        radial-gradient(ellipse 140% 140% at 50% 50%, transparent 55%, rgba(0,0,0,0.4) 100%);
+    }
+    #bg-burst {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background: repeating-conic-gradient(from 0deg at 50% 50%,
+        rgba(255,255,255,0.08) 0deg 2.2deg,
+        transparent 2.2deg 14deg);
+      -webkit-mask-image: radial-gradient(circle at 50% 50%, rgba(0,0,0,1) 0%, rgba(0,0,0,0.5) 32%, transparent 66%);
+      mask-image: radial-gradient(circle at 50% 50%, rgba(0,0,0,1) 0%, rgba(0,0,0,0.5) 32%, transparent 66%);
+    }
+    #watermark {
+      position: absolute;
+      top: 50%; left: 50%;
+      transform: translate(-50%, -50%);
+      width: 68vh; height: 68vh;
+      background: center / contain no-repeat;
+      opacity: 0.2;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  TITLE  ━ */
+    #app {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+    #title-block {
+      flex: 0 0 auto;
+      text-align: center;
+      padding: 3.4vh 2vw 1.6vh;
+      animation: titleIn 0.55s ease-out both;
+    }
+    @keyframes titleIn {
+      from { opacity: 0; transform: translateY(-1.2vh) scale(0.96); }
+      to   { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    #title {
+      font-size: clamp(28px, 6.4vh, 110px);
+      font-weight: 900;
+      text-transform: uppercase;
+      letter-spacing: 0.4vh;
+      line-height: 1;
+      text-shadow: 0 0.3vh 1vh rgba(0,0,0,0.5), 0 0 0.6vh rgba(0,0,0,0.6);
+    }
+    .sub {
+      font-size: clamp(11px, 1.9vh, 30px);
+      font-weight: 600;
+      letter-spacing: 0.25vh;
+      text-transform: uppercase;
+      color: rgba(255,255,255,0.8);
+      margin-top: 0.7vh;
+      text-shadow: 0 0.2vh 0.5vh rgba(0,0,0,0.5);
+    }
+    .sub:empty { display: none; }
+
+    /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  TEAM CARDS  ━ */
+    /* One row per alliance position, red on the left and blue on the right. Each robot sits
+       next to the centre divider with its number and name on the outer edge. */
+    #cards {
+      flex: 1 1 auto;
+      position: relative;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      grid-auto-rows: 1fr;
+      gap: 1.5vh 0;
+      padding: 0 3vw 3.4vh;
+    }
+    #cards::before {
+      content: '';
+      position: absolute;
+      left: 50%; top: 0; bottom: 3.4vh; width: 0.09vh;
+      background: rgba(255,255,255,0.15);
+      transform: translateX(-50%);
+    }
+    .row-line {
+      position: absolute;
+      left: 0; right: 0; height: 0.09vh;
+      background: rgba(255,255,255,0.12);
+    }
+
+    .card {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      min-width: 0;
+      min-height: 0;
+      gap: 2vw;
+      padding: 1vh 2vw;
+    }
+    .team-info { flex: 0 0 auto; max-width: 42%; }
+    .card.side-red  .team-info { text-align: left; }
+    .card.side-blue .team-info { text-align: right; }
+
+    /* Entrance: robots slide in from their alliance's outer edge with a little overshoot,
+       then the number and name fade up; rows follow each other. Replayed for every new match. */
+    @keyframes robotInLeft {
+      0%   { transform: translateX(-42vw) scale(0.8) rotate(-5deg); opacity: 0; }
+      65%  { opacity: 1; }
+      100% { transform: translateX(0) scale(1) rotate(0deg); opacity: 1; }
+    }
+    @keyframes robotInRight {
+      0%   { transform: translateX(42vw) scale(0.8) rotate(5deg); opacity: 0; }
+      65%  { opacity: 1; }
+      100% { transform: translateX(0) scale(1) rotate(0deg); opacity: 1; }
+    }
+    @keyframes infoUp {
+      from { opacity: 0; transform: translateY(1.2vh); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    .card.side-red  .robot-wrap img { animation: robotInLeft  0.85s cubic-bezier(.2,.85,.25,1.15) both; }
+    .card.side-blue .robot-wrap img { animation: robotInRight 0.85s cubic-bezier(.2,.85,.25,1.15) both; }
+    .card .team-info { animation: infoUp 0.6s ease-out both; }
+
+    .team-number {
+      font-size: clamp(26px, 6.2vh, 100px);
+      font-weight: 900;
+      line-height: 1;
+      text-shadow: 0 0.25vh 0.8vh rgba(0,0,0,0.55), 0 0 0.4vh rgba(0,0,0,0.5);
+    }
+    .team-name {
+      font-size: clamp(11px, 1.9vh, 30px);
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.15vh;
+      color: rgba(255,255,255,0.92);
+      text-shadow: 0 0.2vh 0.6vh rgba(0,0,0,0.5);
+      margin-top: 0.5vh;
+    }
+
+    .robot-wrap {
+      flex: 1 1 auto;
+      height: 100%;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .robot-wrap img {
+      max-width: 100%;
+      max-height: 100%;
+      width: auto;
+      height: auto;
+      object-fit: contain;
+      filter: drop-shadow(0 0.6vh 1.2vh rgba(0,0,0,0.55));
+    }
+    .robot-wrap img.placeholder { max-height: 70%; filter: none; }
+
+    /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  CORNER LOGO  ━ */
+    #corner-logo {
+      position: absolute;
+      left: 1.6vh; bottom: 1.6vh;
+      z-index: 2;
+      display: flex;
+      align-items: center;
+      background: rgba(10, 10, 14, 0.55);
+      border-radius: 0.3vh;
+      padding: 0.7vh 1.3vh;
+    }
+    #corner-logo[hidden] { display: none; }
+    #corner-logo img {
+      height: 6vh;
+      width: auto;
+      object-fit: contain;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="bg"></div>
+  <div id="bg-burst"></div>
+  <div id="watermark" hidden></div>
+
+  <div id="app">
+    <div id="title-block">
+      <div id="title">Match Lineup</div>
+      <div class="sub" id="event-sub"></div>
+      <div class="sub" id="match-sub"></div>
+    </div>
+    <div id="cards"></div>
+  </div>
+
+  <div id="corner-logo" hidden><img alt=""></div>
+
+  <script>
+  (function () {
+    const p = new URLSearchParams(location.search);
+    const get = (k, d) => (p.has(k) && p.get(k) !== '' ? p.get(k) : d);
+    const PLACEHOLDER = 'assets/robot-placeholder.svg';
+    const POLL_MS = 1000;
+    const field = get('field', '');
+    const showMatch = get('match', '1') !== '0';
+
+    document.getElementById('title').textContent = get('title', 'Match Lineup');
+    document.getElementById('event-sub').textContent = get('event', '');
+    if (get('transparent', '0') === '1') document.body.classList.add('transparent');
+    const watermark = get('watermark', '');
+    if (watermark) {
+      const w = document.getElementById('watermark');
+      w.style.backgroundImage = 'url("' + watermark.replace(/"/g, '%22') + '")';
+      w.hidden = false;
+    }
+    const logo = get('logo', '');
+    if (logo) {
+      document.querySelector('#corner-logo img').src = logo;
+      document.getElementById('corner-logo').hidden = false;
+    }
+
+    // ── Rendering ────────────────────────────────────────────────────────────
+    function robotImage(alliance, team) {
+      const img = document.createElement('img');
+      img.alt = team && team.number ? (alliance + ' alliance robot ' + team.number) : '';
+      // Photos to try in order; the last resort is the placeholder
+      const sources = (team && team.photos ? team.photos : []).filter(Boolean);
+      let i = 0;
+      const next = () => {
+        if (i < sources.length) { img.src = sources[i++]; return; }
+        img.onerror = null;
+        img.src = PLACEHOLDER;
+        img.classList.add('placeholder');
+      };
+      img.onerror = next;
+      next();
+      return img;
+    }
+
+    function card(alliance, row, team) {
+      const el = document.createElement('div');
+      el.className = 'card side-' + alliance;
+      el.style.gridRow = String(row + 1);
+      el.style.gridColumn = alliance === 'red' ? '1' : '2';
+      const info = document.createElement('div');
+      info.className = 'team-info';
+      const number = document.createElement('div');
+      number.className = 'team-number';
+      number.textContent = team && team.number ? team.number : '—';
+      const name = document.createElement('div');
+      name.className = 'team-name';
+      name.textContent = team && team.name ? team.name : '';
+      info.append(number, name);
+      const wrap = document.createElement('div');
+      wrap.className = 'robot-wrap';
+      const img = robotImage(alliance, team);
+      wrap.append(img);
+      // Robots enter first, then their number and name; each row a beat after the previous one
+      img.style.animationDelay = (0.25 + 0.25 * row) + 's';
+      info.style.animationDelay = (0.55 + 0.25 * row) + 's';
+      if (alliance === 'red') el.append(info, wrap); else el.append(wrap, info);
+      return el;
+    }
+
+    function render(lineup) {
+      const red = lineup ? lineup.red : [];
+      const blue = lineup ? lineup.blue : [];
+      const rows = Math.max(red.length, blue.length, lineup ? 1 : 2);
+      const cards = document.getElementById('cards');
+      cards.textContent = '';
+      for (let r = 1; r < rows; r++) {
+        const line = document.createElement('div');
+        line.className = 'row-line';
+        line.style.top = 'calc((100% - 3.4vh) * ' + r + ' / ' + rows + ')';
+        cards.append(line);
+      }
+      for (let r = 0; r < rows; r++) {
+        cards.append(card('red', r, red[r]), card('blue', r, blue[r]));
+      }
+      let matchText = '';
+      if (lineup && lineup.match) {
+        matchText = lineup.match.name || lineup.match.short_name || '';
+        if (lineup.match.field > 0) matchText += (matchText ? ' · ' : '') + 'Field ' + lineup.match.field;
+      }
+      document.getElementById('match-sub').textContent = showMatch ? matchText : '';
+    }
+
+    // Photos for a team from the scoring system: MatchBox already picked the right one
+    function withPhotos(lineup) {
+      if (!lineup) return null;
+      const add = (t) => ({ number: t.number, name: t.name, photos: [t.photo] });
+      return { match: lineup.match, red: lineup.red.map(add), blue: lineup.blue.map(add) };
+    }
+
+    // ── A fixed lineup from the URL (redTeam1=...) ───────────────────────────
+    function manualLineup() {
+      const keys = [...p.keys()];
+      if (!keys.some((k) => /^(red|blue)Team\d$/.test(k))) return null;
+      const alliance = (color) => {
+        const teams = [];
+        const cap = color.charAt(0).toUpperCase() + color.slice(1);
+        for (let n = 1; n <= 3; n++) {
+          const number = get(color + 'Team' + n, '');
+          const robot = get(color + 'Robot' + n, '');
+          if (!number && !robot) continue;
+          const photos = robot ? [robot] : [];
+          if (/^\d+$/.test(number)) {
+            const team = String(parseInt(number, 10));
+            photos.push('../photos/img/processed/' + team + '-' + color + '.png',
+                        '../photos/img/processed/' + team + '.png');
+          }
+          teams.push({ number: number, name: get(color + 'Name' + n, ''), photos: photos });
+        }
+        return teams;
+      };
+      return { match: { name: get('matchName', '') }, red: alliance('red'), blue: alliance('blue') };
+    }
+
+    // ── Follow the scoring system ─────────────────────────────────────────────
+    let shown = undefined;
+    async function poll() {
+      try {
+        const res = await fetch('api/match' + (field ? '?field=' + encodeURIComponent(field) : ''), { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          const key = JSON.stringify(data.lineup);
+          if (key !== shown) {  // a new match (or a new photo): show it, replaying the entrance
+            shown = key;
+            render(withPhotos(data.lineup));
+          }
+        }
+      } catch (e) {
+        // MatchBox restarting or a network blip: keep showing the last lineup
+      }
+      setTimeout(poll, POLL_MS);
+    }
+
+    const manual = manualLineup();
+    if (manual) {
+      render(manual);
+    } else {
+      render(null);
+      poll();
+    }
+  })();
+  </script>
+</body>
+</html>

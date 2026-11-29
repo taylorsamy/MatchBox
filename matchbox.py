@@ -90,6 +90,7 @@ from local_video_processor import LocalVideoProcessor
 from companion import CompanionClient
 from robot_photos import RobotPhotoProcessor
 from team_list import TeamDirectory
+from match_lineup import LineupStore
 from scoring_events import (
     STREAM_DISPLAY, ScoringEventLog, display_stream_url, match_stream_url, record_match_event_stream,
 )
@@ -232,6 +233,9 @@ class MatchBoxCore:
 
         # Every scoring system message, for the Scoring Events debug page
         self.scoring_events: ScoringEventLog = ScoringEventLog(get_scoring_events_path)
+
+        # Latest previewed match (SHOW_PREVIEW), for the match lineup overlay
+        self.match_lineup: LineupStore = LineupStore()
         self._match_stream_task: asyncio.Task[None] | None = None
 
     def register_status_callback(self, callback: Callable[[dict[str, object]], None]) -> None:
@@ -817,8 +821,10 @@ class MatchBoxCore:
                     try:
                         message = await asyncio.wait_for(websocket.recv(), timeout=0.5)
                         backlog_count += 1
-                        # Not processed, only recorded for the debug page
-                        _ = self.scoring_events.add(STREAM_DISPLAY, message, backlog=True)
+                        # Not acted on, only recorded for the debug page...
+                        event = self.scoring_events.add(STREAM_DISPLAY, message, backlog=True)
+                        # ...but the latest preview is the match on screen now: show it on the overlay
+                        _ = self.match_lineup.update(event.data)
                     except asyncio.TimeoutError:
                         # No more messages in backlog, continue waiting
                         continue
@@ -836,6 +842,13 @@ class MatchBoxCore:
 
                         # Fire Bitfocus Companion actions (queued; never blocks or raises)
                         self.companion.handle_message(data)
+
+                        # Match lineup overlay follows SHOW_PREVIEW
+                        lineup = self.match_lineup.update(data)
+                        if lineup is not None:
+                            logger.info(f"Match preview: {lineup.match_name or lineup.short_name} "
+                                        + f"(red {', '.join(t.number for t in lineup.red)}; "
+                                        + f"blue {', '.join(t.number for t in lineup.blue)})")
 
                         if data.get("type") == "SHOW_PREVIEW" or data.get("type") == "SHOW_MATCH":
                             # Extract field number
@@ -2127,6 +2140,8 @@ class MatchBoxGUI:
                       "Photos are saved as robot_photos/processed/<team>.png in the event's clips folder, or <team>-red.png and",
                       "<team>-blue.png with two photos per team (also served at /photos/img/processed/... for overlays). They are",
                       "not uploaded by Sync. Without a PIN anyone on the network can upload. Reprocess applies size/model changes.",
+                      f"Match lineup overlay (OBS Browser Source, 1920x1080): http://{self.config.mdns_name}:{self.config.web_port}"
+                      + "/overlays/match.html - follows the scorekeeper's match previews.",
                   ]),
                   foreground="gray").grid(row=4, column=0, columnspan=2, sticky=tk.W, pady=(8, 0))
 

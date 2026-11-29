@@ -32,7 +32,7 @@ Note: There is no test suite.
 
 **Type checking:**
 ```bash
-basedpyright matchbox.py matchbox-cli.py matchbox-sync.py build.py web_api/ local_video_processor.py companion.py robot_photos.py team_list.py scoring_events.py
+basedpyright matchbox.py matchbox-cli.py matchbox-sync.py build.py web_api/ local_video_processor.py companion.py robot_photos.py team_list.py scoring_events.py match_lineup.py
 ```
 
 The project uses **basedpyright** in strict mode. When writing or modifying code:
@@ -65,6 +65,8 @@ The project uses **basedpyright** in strict mode. When writing or modifying code
 
 **scoring_events.py** - Scoring Events debug page backend. FTC Live has two undocumented WebSocket streams: the display command stream (`/stream/display/command/?code=`, `type`/`params`; MatchBox acts on it in `monitor_ftc_websocket()`) and the match event stream (`/api/v2/stream/?code=`, `updateType`/`payload`, `MATCH_LOAD/START/ABORT/COMMIT/POST`...; `record_match_event_stream()` only records it, reconnecting with backoff). `ScoringEventLog` keeps every message from both (latest 1000 in memory, a per-type summary of the JSON field paths seen, and `scoring_events_<date>.jsonl` next to the log file); served at `/api/scoring-events?after=<seq>` and shown on the web admin's Scoring Events tab (`/admin/#scoring`)
 
+**match_lineup.py** - Match lineup overlay backend. `LineupStore.update()` takes every display command stream message (live and backlog) and keeps the latest `SHOW_PREVIEW` lineup (`params.red/blue.teams[].number/name`, `matchName`, `field`), overall and per field. `lineup_payload()` adds each team's robot photo for its alliance (`<team>-red.png` / `<team>-blue.png`, else `<team>.png`, resolved by `handler._robot_photo_url()` as URLs relative to `/overlays/`)
+
 **web_api/** - Web server components:
 - `handler.py` - HTTP request handler with REST API routes, admin UI static file serving, and session-cookie authentication
 - `websocket_server.py` - WebSocket server for real-time log streaming, status updates, and OBS WebSocket proxy
@@ -72,6 +74,8 @@ The project uses **basedpyright** in strict mode. When writing or modifying code
 - `auth.py` - Admin page passwords (`check_password`, `set_admin_password`) and signed session cookies
 
 **web_admin/** - Static HTML/CSS/JS for the browser-based admin dashboard (served by `handler.py` at `/admin/`)
+
+**web_overlays/** - OBS Browser Source overlays (served by `handler.py` at `/overlays/`, open to the local network like `/photos/`). `match.html` polls `/overlays/api/match[?field=N]` every second and re-renders (replaying its entrance animation) when the lineup changes; URL options are documented at its top. Fonts are bundled (`fonts/`, Barlow Condensed, OFL) so it works offline
 
 **web_photos/** - Single-page phone/tablet UI for photographing robots (served by `handler.py` at `/photos/`). Uses `<input type="file" capture>` rather than `getUserMedia`, because the server is plain HTTP and browsers only allow live camera access on HTTPS
 
