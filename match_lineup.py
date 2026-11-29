@@ -1,9 +1,9 @@
 """
-The current match lineup (red and blue alliance teams) for the match lineup overlay
-(``web_overlays/match.html``, served at ``/overlays/match.html``).
+What the match overlay (``web_overlays/match.html``, served at ``/overlays/match.html``) shows:
+the next match's lineup, or a finished match's result.
 
-FTC Live's display command stream sends ``SHOW_PREVIEW`` when the scorekeeper previews a match
-on the audience display, with both alliances' teams::
+**Lineup** - FTC Live's display command stream sends ``SHOW_PREVIEW`` when the scorekeeper
+previews a match on the audience display, with both alliances' teams::
 
     {"type": "SHOW_PREVIEW", "field": 1, "ts": 1795910191403,
      "params": {"matchName": "Qualification 12", "shortName": "Q12", "number": 12, "field": 1,
@@ -11,20 +11,31 @@ on the audience display, with both alliances' teams::
                 "red":  {"teams": [{"number": "10298", "name": "Brainstormz", "ranking": 3, ...}, ...], ...},
                 "blue": {"teams": [...], ...}}}
 
-``LineupStore`` keeps the latest preview, overall and per field.  ``lineup_payload()`` turns one
-into what the overlay shows, with each team's robot photo for its alliance: the red-sign photo
-(``<team>-red.png``) for red teams and the blue-sign one for blue teams, else the team's single
-photo (``<team>.png``).
+**Result** - its match event stream sends ``MATCH_POST`` when the scores are posted::
+
+    {"updateTime": 1795979967550, "updateType": "MATCH_POST",
+     "payload": {"redScore": 62, "blueScore": 68, "winner": "BLUE", "number": 10,
+                 "shortName": "Q10", "field": 1, "type": "ApiV2UpdateMatchResultsPayload"}}
+
+``MATCH_POST`` doesn't name the teams, so they come from that match's earlier preview (matched
+by short name, e.g. ``Q10``; recent previews are kept for that).
+
+``LineupStore`` keeps the latest of the two, overall and per field: a new preview replaces a
+result and the other way round.  ``overlay_payload()`` turns it into the overlay's JSON, with each
+team's robot photo for its alliance: the red-sign photo (``<team>-red.png``) for red teams and the
+blue-sign one for blue teams, else the team's single photo (``<team>.png``).
 """
 
 from __future__ import annotations
 
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Callable, cast
 
 ALLIANCES: tuple[str, ...] = ("red", "blue")
+PREVIEW_HISTORY = 200  # previews kept to find a result's teams (a long event day's matches)
 
 
 @dataclass(frozen=True)
@@ -45,6 +56,22 @@ class Lineup:
     blue: tuple[LineupTeam, ...]
     ts: int  # the scoring system's timestamp (ms), 0 if not given
     received: float  # when MatchBox received it
+
+
+@dataclass(frozen=True)
+class MatchResult:
+    short_name: str
+    number: int
+    field: int
+    red_score: int
+    blue_score: int
+    winner: str  # "red", "blue" or "tie"
+    lineup: Lineup | None  # the match's preview, if MatchBox saw it
+    ts: int
+    received: float
+
+
+Screen = Lineup | MatchResult
 
 
 def _int(value: object, default: int = 0) -> int:
@@ -102,45 +129,122 @@ def parse_preview(data: object) -> Lineup | None:
     )
 
 
+def _winner(raw: object, red_score: int, blue_score: int) -> str:
+    winner = _str(raw).lower()
+    if winner in ALLIANCES:
+        return winner
+    if winner == "tie" or red_score == blue_score:
+        return "tie"
+    return "red" if red_score > blue_score else "blue"
+
+
+def parse_result(data: object, lineup: Lineup | None = None) -> MatchResult | None:
+    """The result in a match event stream ``MATCH_POST`` message, or None for anything else."""
+    if not isinstance(data, dict):
+        return None
+    message = cast(dict[str, object], data)
+    if message.get("updateType") != "MATCH_POST":
+        return None
+    payload = message.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    p = cast(dict[str, object], payload)
+    if "redScore" not in p and "blueScore" not in p:
+        return None
+    red_score, blue_score = _int(p.get("redScore")), _int(p.get("blueScore"))
+    return MatchResult(
+        short_name=_str(p.get("shortName")),
+        number=_int(p.get("number")),
+        field=_int(p.get("field")),
+        red_score=red_score,
+        blue_score=blue_score,
+        winner=_winner(p.get("winner"), red_score, blue_score),
+        lineup=lineup,
+        ts=_int(message.get("updateTime")),
+        received=time.time(),
+    )
+
+
+def _match_key(short_name: str, number: int) -> str:
+    return short_name.upper() if short_name else f"#{number}"
+
+
 class LineupStore:
-    """Latest previewed lineup, overall and per field (thread-safe)."""
+    """What the overlay shows - the latest preview or result - overall and per field (thread-safe)."""
 
     def __init__(self) -> None:
         self._lock: threading.Lock = threading.Lock()
-        self._latest: Lineup | None = None
-        self._by_field: dict[int, Lineup] = {}
+        self._latest: Screen | None = None
+        self._by_field: dict[int, Screen] = {}
+        self._previews: OrderedDict[str, Lineup] = OrderedDict()  # match key -> its latest preview
 
-    def update(self, data: object) -> Lineup | None:
-        """Take a scoring system message; returns the new lineup if it was a match preview."""
+    def update(self, data: object) -> Screen | None:
+        """Take a message from either scoring system stream; returns what changed, if anything.
+
+        A display command ``SHOW_PREVIEW`` shows that match's lineup; a match event
+        ``MATCH_POST`` shows that match's result."""
         lineup = parse_preview(data)
         if lineup is not None:
             with self._lock:
-                self._latest = lineup
-                self._by_field[lineup.field] = lineup
-        return lineup
+                key = _match_key(lineup.short_name, lineup.number)
+                self._previews[key] = lineup
+                self._previews.move_to_end(key)
+                while len(self._previews) > PREVIEW_HISTORY:
+                    _ = self._previews.popitem(last=False)
+                self._show(lineup)
+            return lineup
 
-    def get(self, field: int | None = None) -> Lineup | None:
-        """The latest lineup, or the latest on ``field``."""
+        result = parse_result(data)
+        if result is not None:
+            with self._lock:
+                preview = self._previews.get(_match_key(result.short_name, result.number))
+                if preview is not None:
+                    field = result.field or preview.field
+                    result = MatchResult(result.short_name or preview.short_name, result.number or preview.number,
+                                         field, result.red_score, result.blue_score, result.winner, preview,
+                                         result.ts, result.received)
+                self._show(result)
+            return result
+        return None
+
+    def _show(self, screen: Screen) -> None:
+        self._latest = screen
+        self._by_field[screen.field] = screen
+
+    def get(self, field: int | None = None) -> Screen | None:
+        """What to show: the latest preview or result, or the latest on ``field``."""
         with self._lock:
             return self._latest if field is None else self._by_field.get(field)
 
 
-def lineup_payload(lineup: Lineup | None, photo_url: Callable[[str, str], str | None]) -> dict[str, object]:
-    """JSON for the overlay.  ``photo_url(team, alliance)`` gives a robot photo URL or None."""
-    if lineup is None:
-        return {"lineup": None}
-
+def _lineup_dict(lineup: Lineup, photo_url: Callable[[str, str], str | None]) -> dict[str, object]:
     def teams(alliance: str, members: tuple[LineupTeam, ...]) -> list[dict[str, object]]:
         return [{"number": t.number, "name": t.name, "ranking": t.ranking, "photo": photo_url(t.number, alliance)}
                 for t in members]
 
     return {
-        "lineup": {
-            "match": {"name": lineup.match_name, "short_name": lineup.short_name, "number": lineup.number,
-                      "field": lineup.field, "level": lineup.level},
-            "red": teams("red", lineup.red),
-            "blue": teams("blue", lineup.blue),
-            "ts": lineup.ts,
-            "received": lineup.received,
-        }
+        "match": {"name": lineup.match_name, "short_name": lineup.short_name, "number": lineup.number,
+                  "field": lineup.field, "level": lineup.level},
+        "red": teams("red", lineup.red),
+        "blue": teams("blue", lineup.blue),
+        "ts": lineup.ts,
+        "received": lineup.received,
     }
+
+
+def overlay_payload(screen: Screen | None, photo_url: Callable[[str, str], str | None]) -> dict[str, object]:
+    """JSON for the overlay.  ``photo_url(team, alliance)`` gives a robot photo URL or None.
+
+    ``mode`` is "lineup" (``lineup`` set), "results" (``results`` set, and ``lineup`` too when the
+    match's preview was seen) or "none"."""
+    if isinstance(screen, Lineup):
+        return {"mode": "lineup", "lineup": _lineup_dict(screen, photo_url), "results": None}
+    if isinstance(screen, MatchResult):
+        return {
+            "mode": "results",
+            "lineup": _lineup_dict(screen.lineup, photo_url) if screen.lineup else None,
+            "results": {"short_name": screen.short_name, "number": screen.number, "field": screen.field,
+                        "red_score": screen.red_score, "blue_score": screen.blue_score, "winner": screen.winner,
+                        "ts": screen.ts, "received": screen.received},
+        }
+    return {"mode": "none", "lineup": None, "results": None}
