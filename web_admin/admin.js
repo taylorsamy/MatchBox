@@ -51,6 +51,7 @@ function switchTab(tabId) {
     });
 
     if (tabId === 'scoring') pollScoringEvents();
+    if (tabId === 'music') loadMusic();
 
     // Lazy-load obs-web on first visit to OBS tab
     if (tabId === 'obs' && !obsFrameLoaded) {
@@ -95,6 +96,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btn-photos-download').addEventListener('click', downloadPhotoModel);
     document.getElementById('btn-admin-password-remove').addEventListener('click', removeAdminPassword);
     initScoringEvents();
+    initMusic();
 
     // Open a tab from the address, e.g. /admin/#scoring
     const hashTab = location.hash.slice(1);
@@ -111,6 +113,9 @@ document.addEventListener('DOMContentLoaded', () => {
     setInterval(loadClips, 30000);
     setInterval(loadStatus, 10000);
     setInterval(loadPhotos, 15000);
+    setInterval(() => {
+        if (document.getElementById('tab-music').classList.contains('active')) loadMusic();
+    }, 3000);
 });
 
 // --- WebSocket connections ---
@@ -170,6 +175,7 @@ function updateStatusUI(status) {
     setText('status-field', status.current_field != null ? 'Field ' + status.current_field : '--');
     setText('status-clips', status.clips_count != null ? status.clips_count : '--');
     setText('status-event', status.event_code || '--');
+    if (status.music) renderMusicStatus(status.music);
 
     // Start/Stop button states
     const startBtn = document.getElementById('btn-start');
@@ -284,6 +290,17 @@ function populateConfigForm(cfg) {
     setChecked('cfg-companion-variables', cfg.companion_set_variables !== false);
     setVal('cfg-companion-mappings', cfg.companion_mappings);
 
+    // Music
+    setChecked('cfg-music-enabled', cfg.music_enabled === true);
+    setChecked('cfg-music-shuffle', cfg.music_shuffle !== false);
+    setVal('cfg-music-fade', cfg.music_fade_seconds);
+    setMusicDevice(cfg.music_output_device || '');
+    setVal('cfg-music-pin', cfg.music_pin);
+    setVal('cfg-music-playlists', cfg.music_playlists);
+    setVal('cfg-music-rules', cfg.music_rules);
+    if (typeof cfg.music_volume === 'number') showMusicVolume(cfg.music_volume);
+    updateMusicUrls();
+
     // Robot photos
     setChecked('cfg-photos-enabled', cfg.robot_photos_enabled !== false);
     setChecked('cfg-photo-colors', cfg.robot_photo_alliance_colors === true);
@@ -329,6 +346,14 @@ function getConfigFromForm() {
         companion_port: parseInt(getVal('cfg-companion-port')) || 8000,
         companion_set_variables: getChecked('cfg-companion-variables', true),
         companion_mappings: getVal('cfg-companion-mappings'),
+        music_enabled: getChecked('cfg-music-enabled', false),
+        music_shuffle: getChecked('cfg-music-shuffle', true),
+        music_fade_seconds: Math.max(0, parseFloat(getVal('cfg-music-fade'))) || 0,
+        music_output_device: getVal('cfg-music-device'),
+        music_pin: getVal('cfg-music-pin').trim(),
+        music_playlists: getVal('cfg-music-playlists'),
+        music_rules: getVal('cfg-music-rules'),
+        music_volume: parseInt(document.getElementById('music-volume').value) || 0,
         robot_photos_enabled: getChecked('cfg-photos-enabled', true),
         robot_photo_alliance_colors: getChecked('cfg-photo-colors', false),
         robot_photo_width: parseInt(getVal('cfg-photo-width')) || 1200,
@@ -462,6 +487,148 @@ async function stopTunnel() {
     } catch(e) {
         alert('Error: ' + e.message);
     }
+}
+
+// --- Music ---
+let musicVolumeDragging = false;
+let musicVolumeTimer = null;
+
+function initMusic() {
+    document.getElementById('btn-music-stop').addEventListener('click', () => musicCommand('stop'));
+    document.getElementById('btn-music-next').addEventListener('click', () => musicCommand('next'));
+    document.getElementById('btn-music-pause').addEventListener('click', () => musicCommand('toggle'));
+    const slider = document.getElementById('music-volume');
+    slider.addEventListener('pointerdown', () => { musicVolumeDragging = true; });
+    slider.addEventListener('pointerup', () => { musicVolumeDragging = false; });
+    slider.addEventListener('input', () => {
+        setText('music-volume-value', slider.value);
+        clearTimeout(musicVolumeTimer);  // send at most every 150 ms while dragging
+        musicVolumeTimer = setTimeout(() => musicCommand('volume', { value: parseInt(slider.value) }), 150);
+    });
+    loadMusic();
+}
+
+async function loadMusic() {
+    try {
+        const data = await API.get('music');
+        renderMusicStatus(data.status || {});
+        renderMusicDevices(data.devices || []);
+        const problems = document.getElementById('music-problems');
+        problems.textContent = '';
+        (data.problems || []).forEach(text => {
+            const li = document.createElement('li');
+            li.textContent = text;
+            problems.append(li);
+        });
+        const playback = document.getElementById('music-playback-problem');
+        playback.hidden = !data.playback_problem;
+        playback.textContent = data.playback_problem ? 'Music cannot play on this computer: ' + data.playback_problem : '';
+    } catch (e) {}
+}
+
+async function musicCommand(action, body) {
+    try {
+        const result = await API.post('music/' + action, body || {});
+        renderMusicStatus(result);
+        if (!result.ok && result.error) alert('Music: ' + result.error);
+    } catch (e) {
+        alert('Music: ' + e.message);
+    }
+}
+
+function formatSeconds(seconds) {
+    const s = Math.max(0, Math.floor(seconds || 0));
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+
+function renderMusicStatus(m) {
+    if (!m || !m.state) return;
+    let stateText = 'Stopped';
+    if (m.enabled === false) stateText = 'Music is off';
+    else if (m.state === 'playing') stateText = 'Playing: ' + m.playlist;
+    else if (m.state === 'paused') stateText = 'Paused: ' + m.playlist;
+    const stateEl = document.getElementById('music-state');
+    stateEl.textContent = stateText;
+    stateEl.className = 'music-state ' + (m.enabled === false ? '' : m.state);
+    setText('status-music', m.state === 'stopped' || m.enabled === false ? stateText : m.playlist + (m.state === 'paused' ? ' (paused)' : ''));
+
+    const track = m.track ? `Track ${m.track_number} of ${m.track_count} \u00b7 ${m.track} \u00b7 ${formatSeconds(m.position)}` : (m.last_action ? 'Last: ' + m.last_action : '');
+    setText('music-track', track);
+
+    const error = document.getElementById('music-error');
+    error.hidden = !m.error;
+    error.textContent = m.error || '';
+
+    const buttons = document.getElementById('music-playlist-buttons');
+    const names = m.playlists || [];
+    if (buttons.dataset.names !== JSON.stringify(names)) {
+        buttons.dataset.names = JSON.stringify(names);
+        buttons.textContent = '';
+        if (names.length === 0) {
+            const p = document.createElement('span');
+            p.className = 'empty';
+            p.textContent = 'No playlists yet: add them below and Save Config.';
+            buttons.append(p);
+        }
+        names.forEach(name => {
+            const b = document.createElement('button');
+            b.className = 'btn btn-secondary';
+            b.textContent = name;
+            b.dataset.playlist = name;
+            b.addEventListener('click', () => musicCommand('play', { playlist: name }));
+            buttons.append(b);
+        });
+    }
+    buttons.querySelectorAll('button').forEach(b => {
+        b.classList.toggle('current', m.state !== 'stopped' && b.dataset.playlist === m.playlist);
+        b.disabled = m.enabled === false;
+    });
+
+    const pause = document.getElementById('btn-music-pause');
+    pause.textContent = m.state === 'paused' ? 'Resume' : 'Pause';
+    pause.disabled = m.state === 'stopped';
+    document.getElementById('btn-music-next').disabled = m.state === 'stopped';
+    document.getElementById('btn-music-stop').disabled = m.state === 'stopped';
+    if (typeof m.volume === 'number' && !musicVolumeDragging) showMusicVolume(m.volume);
+}
+
+function showMusicVolume(volume) {
+    document.getElementById('music-volume').value = volume;
+    setText('music-volume-value', volume);
+}
+
+function setMusicDevice(name) {
+    const select = document.getElementById('cfg-music-device');
+    if (name && ![...select.options].some(o => o.value === name)) {
+        const option = document.createElement('option');
+        option.value = name; option.textContent = name;
+        select.append(option);
+    }
+    select.value = name;
+}
+
+function renderMusicDevices(devices) {
+    const select = document.getElementById('cfg-music-device');
+    const current = select.value;
+    const have = [...select.options].map(o => o.value);
+    devices.forEach(name => {
+        if (!have.includes(name)) {
+            const option = document.createElement('option');
+            option.value = name; option.textContent = name;
+            select.append(option);
+        }
+    });
+    select.value = current;
+}
+
+function updateMusicUrls() {
+    document.querySelectorAll('.music-url').forEach(el => {
+        const prefix = getRelayPrefix() || '';
+        const name = getVal('cfg-mdns-name');
+        const port = parseInt(getVal('cfg-web-port')) || 80;
+        const host = !prefix && name ? `http://${name}${port === 80 ? '' : ':' + port}` : window.location.origin + prefix;
+        el.textContent = host + el.dataset.path;
+    });
 }
 
 // --- Robot photos ---

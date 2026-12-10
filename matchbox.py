@@ -87,7 +87,8 @@ logger = logging.getLogger("matchbox")
 
 # Import after logging is configured so it uses our config
 from local_video_processor import LocalVideoProcessor
-from companion import CompanionClient
+from companion import VARIABLE_MUSIC, CompanionClient
+from music import MusicPlayer, output_devices, parse_playlists
 from robot_photos import RobotPhotoProcessor
 from team_list import TeamDirectory
 from match_lineup import LineupStore, LiveMatch, Lineup, MatchResult, Screen
@@ -176,6 +177,27 @@ class MatchBoxConfig:
         self.robot_photo_pin: str = ''  # if set, uploads must supply this PIN
         self.robot_photo_teams: str = ''  # optional "number name" per line; merged with the scoring system's list
         self.robot_photo_alliance_colors: bool = False  # two photos per team: robot with red signs and with blue signs
+        # Music (music.py): playlists are folders of audio files; rules start/stop them on scoring system messages
+        self.music_enabled: bool = False
+        self.music_playlists: str = "\n".join([
+            "# Playlist name = folder of music files, one per line",
+            "# Walk-in = C:\\Music\\Walk-in",
+            "# Between matches = C:\\Music\\Between matches",
+            "# Lunch = C:\\Music\\Lunch",
+            "",
+        ])
+        self.music_rules: str = "\n".join([
+            "# Scoring system message = play <playlist> | stop | pause | resume | next | volume <0-100>",
+            "# SHOW_PREVIEW = play Walk-in",
+            "# MATCH_START = stop",
+            "# MATCH_POST = play Between matches",
+            "",
+        ])
+        self.music_volume: int = 80  # 0-100
+        self.music_shuffle: bool = True
+        self.music_fade_seconds: float = 2.0
+        self.music_output_device: str = ''  # empty = the computer's default output
+        self.music_pin: str = ''  # if set, the /music/api/ control URLs (for Companion) must include ?pin=
 
 class MatchBoxCore:
     """Core MatchBox functionality combining OBS switching and video autosplitting"""
@@ -224,6 +246,10 @@ class MatchBoxCore:
 
         # Bitfocus Companion integration (reacts to scoring system messages)
         self.companion: CompanionClient = CompanionClient(self.config)
+
+        # Music playlists (follow scoring system messages; switched by hand from the UIs and Companion)
+        self.music: MusicPlayer = MusicPlayer(self.config)
+        self.music.add_listener(self._on_music_change)
 
         # Robot photos (stored under <clips_dir>/robot_photos, follows clips_dir if the event changes)
         self.robot_photos: RobotPhotoProcessor = RobotPhotoProcessor(lambda: self.clips_dir, self.config)
@@ -278,7 +304,19 @@ class MatchBoxCore:
             'event_code': self.config.event_code,
             'sync_running': self.sync_running,
             'tunnel_connected': self.tunnel_client is not None and self.tunnel_client.is_connected(),
+            'music': self.music.status(),
         }
+
+    def _on_music_change(self) -> None:
+        """What's playing changed: update the UIs and Companion's matchbox_music variable"""
+        status = self.music.status()
+        playlist = status.get('playlist')
+        if status.get('state') == 'paused':
+            value = f"{playlist} (paused)"
+        else:
+            value = str(playlist) if playlist else "Stopped"
+        self.companion.set_variable(VARIABLE_MUSIC, value)
+        self.notify_status_change()
 
     def get_config_dict(self) -> dict[str, object]:
         """Get current config as a dict (without the password hash and cookie secret)"""
@@ -843,6 +881,9 @@ class MatchBoxCore:
                         # Fire Bitfocus Companion actions (queued; never blocks or raises)
                         self.companion.handle_message(data)
 
+                        # Music rules (play/stop playlists; never blocks or raises)
+                        self.music.handle_message(data)
+
                         # Match lineup overlay follows SHOW_PREVIEW
                         self._log_overlay_screen(self.match_lineup.update(data))
 
@@ -910,6 +951,7 @@ class MatchBoxCore:
     def _on_match_event(self, data: object) -> None:
         """A match event stream message: show, start, abort and posted results go to the match overlay"""
         self._log_overlay_screen(self.match_lineup.update(data))
+        self.music.handle_message(data)
 
     @staticmethod
     def _log_overlay_screen(screen: Screen | None) -> None:
@@ -1577,6 +1619,7 @@ class MatchBoxCore:
         # Stop Companion and robot photo background workers
         self.companion.stop()
         self.robot_photos.stop()
+        self.music.shutdown()
 
         # Stop WebSocket server
         if self.ws_broadcaster:
@@ -1673,6 +1716,23 @@ class MatchBoxGUI:
         self.photo_pin_var: tk.StringVar = tk.StringVar()
         self.photo_teams_text: tk.Text  # initialized in create_photos_tab
 
+        # Music settings and controls
+        self.music_enabled_var: tk.BooleanVar = tk.BooleanVar(value=False)
+        self.music_shuffle_var: tk.BooleanVar = tk.BooleanVar(value=True)
+        self.music_fade_var: tk.StringVar = tk.StringVar()
+        self.music_device_var: tk.StringVar = tk.StringVar()
+        self.music_pin_var: tk.StringVar = tk.StringVar()
+        self.music_volume_var: tk.DoubleVar = tk.DoubleVar(value=80)
+        self.music_volume_label_var: tk.StringVar = tk.StringVar(value="80")
+        self.music_playlist_var: tk.StringVar = tk.StringVar()
+        self.music_now_var: tk.StringVar = tk.StringVar(value="Stopped")
+        self.music_track_var: tk.StringVar = tk.StringVar()
+        self.music_playlists_text: tk.Text  # initialized in create_music_tab
+        self.music_rules_text: tk.Text
+        self.music_playlist_combo: ttk.Combobox
+        self.music_device_combo: ttk.Combobox
+        self.music_pause_button: ttk.Button
+
         # Tunnel UI elements (initialized in create_tunnel_settings_tab)
         self.start_tunnel_button: ttk.Button
         self.stop_tunnel_button: ttk.Button
@@ -1685,6 +1745,7 @@ class MatchBoxGUI:
         self.matchbox = MatchBoxCore(self.config)
         self.matchbox.ensure_web_server()
         self.matchbox.register_status_callback(self._on_core_status_change)
+        self._tick_music()
         logger.info(f"Admin UI available at http://localhost:{self.config.web_port}/admin")
 
     def create_widgets(self) -> None:
@@ -1734,6 +1795,9 @@ class MatchBoxGUI:
 
         # Bitfocus Companion tab
         self.create_companion_tab(notebook)
+
+        # Music tab
+        self.create_music_tab(notebook)
 
         # Robot photos tab
         self.create_photos_tab(notebook)
@@ -2080,7 +2144,7 @@ class MatchBoxGUI:
         ttk.Entry(companion_frame, textvariable=self.companion_port_var, width=6, validate="key", validatecommand=(self.vcmd, "%P")).grid(
             row=2, column=3, sticky=tk.W, pady=2)
 
-        ttk.Checkbutton(companion_frame, text="Also set custom variables (matchbox_event, matchbox_field, matchbox_match)",
+        ttk.Checkbutton(companion_frame, text="Also set custom variables (matchbox_event, matchbox_field, matchbox_match, matchbox_music)",
                         variable=self.companion_variables_var).grid(
             row=3, column=0, columnspan=4, sticky=tk.W, pady=2)
 
@@ -2097,6 +2161,163 @@ class MatchBoxGUI:
                       "system sends are written to the log once so you can map them too. Needs Companion 3.0+.",
                   ]),
                   foreground="gray").grid(row=6, column=0, columnspan=4, sticky=tk.W, pady=5)
+
+    def create_music_tab(self, notebook: ttk.Notebook) -> None:
+        """Create the Music tab: now playing + manual switch, settings, playlists and scoring system rules"""
+        music_frame = ttk.Frame(notebook, padding="10")
+        notebook.add(music_frame, text="Music")
+
+        # Now playing and the manual switch
+        now = ttk.Frame(music_frame, padding="0")
+        now.grid(row=0, column=0, columnspan=2, sticky=tk.EW)
+        ttk.Label(now, textvariable=self.music_now_var, font=("", 12, "bold")).grid(row=0, column=0, columnspan=8, sticky=tk.W)
+        ttk.Label(now, textvariable=self.music_track_var, foreground="gray").grid(row=1, column=0, columnspan=8, sticky=tk.W, pady=(0, 4))
+        self.music_playlist_combo = ttk.Combobox(now, textvariable=self.music_playlist_var, state="readonly", width=22,
+                                                 postcommand=self._refresh_music_playlists)
+        self.music_playlist_combo.grid(row=2, column=0, sticky=tk.W, padx=(0, 5))
+        ttk.Button(now, text="Play", command=self.music_play).grid(row=2, column=1, padx=2)
+        self.music_pause_button = ttk.Button(now, text="Pause", command=self.music_toggle_pause)
+        self.music_pause_button.grid(row=2, column=2, padx=2)
+        ttk.Button(now, text="Next track", command=lambda: self._music_command("next")).grid(row=2, column=3, padx=2)
+        ttk.Button(now, text="Stop", command=lambda: self._music_command("stop")).grid(row=2, column=4, padx=2)
+        ttk.Label(now, text="Volume:").grid(row=2, column=5, padx=(15, 5))
+        ttk.Scale(now, from_=0, to=100, orient=tk.HORIZONTAL, length=140, variable=self.music_volume_var,
+                  command=self._on_music_volume).grid(row=2, column=6)
+        ttk.Label(now, textvariable=self.music_volume_label_var, width=4).grid(row=2, column=7, padx=(5, 0))
+
+        # Settings
+        settings = ttk.Frame(music_frame, padding="0")
+        settings.grid(row=1, column=0, columnspan=2, sticky=tk.W, pady=(8, 0))
+        ttk.Checkbutton(settings, text="Play music from MatchBox", variable=self.music_enabled_var).grid(row=0, column=0, sticky=tk.W)
+        ttk.Checkbutton(settings, text="Shuffle", variable=self.music_shuffle_var).grid(row=0, column=1, sticky=tk.W, padx=(15, 0))
+        ttk.Label(settings, text="Fade (s):").grid(row=0, column=2, sticky=tk.W, padx=(15, 5))
+        ttk.Entry(settings, textvariable=self.music_fade_var, width=5).grid(row=0, column=3, sticky=tk.W)
+        ttk.Label(settings, text="Control PIN:").grid(row=0, column=4, sticky=tk.W, padx=(15, 5))
+        ttk.Entry(settings, textvariable=self.music_pin_var, width=8).grid(row=0, column=5, sticky=tk.W)
+        output = ttk.Frame(settings, padding="0")
+        output.grid(row=1, column=0, columnspan=6, sticky=tk.W, pady=(4, 0))
+        ttk.Label(output, text="Audio output:").pack(side=tk.LEFT, padx=(0, 5))
+        self.music_device_combo = ttk.Combobox(output, textvariable=self.music_device_var, width=40,
+                                               postcommand=self._refresh_music_devices)
+        self.music_device_combo.pack(side=tk.LEFT)
+        ttk.Label(output, text="(empty = the computer's default)", foreground="gray").pack(side=tk.LEFT, padx=(5, 0))
+
+        # Playlists (left) and rules (right)
+        playlists = ttk.Frame(music_frame, padding="0")
+        playlists.grid(row=2, column=0, sticky=tk.NW, pady=(8, 0))
+        header = ttk.Frame(playlists, padding="0")
+        header.grid(row=0, column=0, sticky=tk.EW)
+        ttk.Label(header, text="Playlists (Name = folder):").pack(side=tk.LEFT)
+        ttk.Button(header, text="Add folder…", command=self.music_add_folder).pack(side=tk.RIGHT)
+        self.music_playlists_text = tk.Text(playlists, height=6, width=48, wrap="none")
+        self.music_playlists_text.grid(row=1, column=0, sticky=tk.W, pady=2)
+
+        rules = ttk.Frame(music_frame, padding="0")
+        rules.grid(row=2, column=1, sticky=tk.NW, padx=(15, 0), pady=(8, 0))
+        ttk.Label(rules, text="Scoring system rules (MESSAGE = action):").grid(row=0, column=0, sticky=tk.W, pady=(4, 0))
+        self.music_rules_text = tk.Text(rules, height=6, width=44, wrap="none")
+        self.music_rules_text.grid(row=1, column=0, sticky=tk.W, pady=2)
+
+        ttk.Label(music_frame,
+                  text="\n".join([
+                      "Actions: play <playlist>, stop, pause, resume, next, volume <0-100>. Messages: SHOW_PREVIEW, SHOW_MATCH,",
+                      "START_MATCH, MATCH_LOAD, MATCH_START, MATCH_ABORT, MATCH_POST (web admin: Scoring Events tab lists all).",
+                      f"Companion buttons (Generic HTTP): http://{self.config.mdns_name}:{self.config.web_port}/music/api/play?playlist=Lunch,",
+                      "/music/api/stop, /pause, /resume, /toggle, /next, /volume?value=60 (add &pin=... with a PIN).",
+                  ]),
+                  foreground="gray").grid(row=3, column=0, columnspan=2, sticky=tk.W, pady=(6, 0))
+
+    def _refresh_music_playlists(self) -> None:
+        """Fill the playlist picker from the playlists typed in (saved or not)"""
+        names = [p.name for p in parse_playlists(self.music_playlists_text.get("1.0", "end-1c"))[0]]
+        _ = self.music_playlist_combo.configure(values=names)
+        if names and self.music_playlist_var.get() not in names:
+            self.music_playlist_var.set(names[0])
+
+    def _refresh_music_devices(self) -> None:
+        _ = self.music_device_combo.configure(values=[""] + output_devices())
+
+    def music_add_folder(self) -> None:
+        """Pick a folder of music and add it as a playlist named after the folder"""
+        directory = filedialog.askdirectory(title="Select a folder of music for a playlist")
+        if not directory:
+            return
+        existing = self.music_playlists_text.get("1.0", "end-1c")
+        line = f"{Path(directory).name} = {directory}"
+        prefix = "" if not existing or existing.endswith("\n") else "\n"
+        self.music_playlists_text.insert(tk.END, prefix + line + "\n")
+        self._refresh_music_playlists()
+
+    def music_play(self) -> None:
+        self._refresh_music_playlists()
+        name = self.music_playlist_var.get()
+        if not name:
+            _ = messagebox.showinfo("Music", "Add a playlist first (Name = folder), or pick one.")
+            return
+        self._music_command("play", name)
+
+    def music_toggle_pause(self) -> None:
+        assert self.matchbox is not None
+        self._music_command("resume" if self.matchbox.music.status().get("state") == "paused" else "pause")
+
+    def _music_command(self, action: str, playlist: str = "") -> None:
+        """Run a music command with the settings as typed (so new playlists work without saving first)"""
+        self.load_gui_to_config()
+        assert self.matchbox is not None
+        music = self.matchbox.music
+        if action == "play":
+            error = music.play(playlist)
+        elif action == "pause":
+            error = music.pause()
+        elif action == "resume":
+            error = music.resume()
+        elif action == "next":
+            error = music.next_track()
+        else:
+            error = music.stop()
+        if error:
+            _ = messagebox.showwarning("Music", error[0].upper() + error[1:])
+
+    def _on_music_volume(self, value: str) -> None:
+        volume = int(float(value))
+        self.music_volume_label_var.set(str(volume))
+        if self.matchbox is not None and volume != self.config.music_volume:
+            _ = self.matchbox.music.set_volume(volume)
+
+    def _tick_music(self) -> None:
+        """Keep the Music tab's track position current (once a second)"""
+        if self.matchbox is not None:
+            self._apply_music_status(self.matchbox.music.status())
+        _ = self.root.after(1000, self._tick_music)
+
+    def _apply_music_status(self, music: dict[str, object]) -> None:
+        state, playlist = music.get("state"), music.get("playlist")
+        if music.get("enabled") is False:
+            now = "Music is off (tick \"Play music from MatchBox\")"
+        elif state == "playing":
+            now = f"♪ Playing: {playlist}"
+        elif state == "paused":
+            now = f"Paused: {playlist}"
+        else:
+            now = "Stopped"
+        self.music_now_var.set(now)
+        track = music.get("track")
+        position = music.get("position")
+        seconds = int(position) if isinstance(position, (int, float)) else 0
+        error = music.get("error")
+        if error:
+            self.music_track_var.set(f"⚠️ {error}")
+        elif track:
+            self.music_track_var.set(f"Track {music.get('track_number')} of {music.get('track_count')}: {track} "
+                                     + f"({seconds // 60}:{seconds % 60:02d})")
+        else:
+            last = music.get("last_action")
+            self.music_track_var.set(f"Last: {last}" if last else "")
+        _ = self.music_pause_button.config(text="Resume" if state == "paused" else "Pause")
+        volume = music.get("volume")
+        if isinstance(volume, int) and int(self.music_volume_var.get()) != volume:
+            self.music_volume_var.set(volume)
+            self.music_volume_label_var.set(str(volume))
 
     def create_photos_tab(self, notebook: ttk.Notebook) -> None:
         """Create robot photos settings tab"""
@@ -2296,6 +2517,18 @@ class MatchBoxGUI:
         self.config.robot_photo_model = self.photo_model_var.get() or 'birefnet-512'
         self.config.robot_photo_pin = self.photo_pin_var.get().strip()
         self.config.robot_photo_teams = self.photo_teams_text.get("1.0", "end-1c")
+        # Music settings
+        self.config.music_enabled = self.music_enabled_var.get()
+        self.config.music_shuffle = self.music_shuffle_var.get()
+        try:
+            self.config.music_fade_seconds = max(0.0, float(self.music_fade_var.get()))
+        except ValueError:
+            self.config.music_fade_seconds = 2.0
+        self.config.music_output_device = self.music_device_var.get().strip()
+        self.config.music_pin = self.music_pin_var.get().strip()
+        self.config.music_volume = int(self.music_volume_var.get())
+        self.config.music_playlists = self.music_playlists_text.get("1.0", "end-1c")
+        self.config.music_rules = self.music_rules_text.get("1.0", "end-1c")
 
     def load_config_to_gui(self, config: MatchBoxConfig) -> None:
         """Load configuration into GUI"""
@@ -2350,6 +2583,20 @@ class MatchBoxGUI:
         self.photo_pin_var.set(config.robot_photo_pin)
         self.photo_teams_text.delete("1.0", tk.END)
         self.photo_teams_text.insert("1.0", config.robot_photo_teams)
+
+        # Load music settings
+        self.music_enabled_var.set(config.music_enabled)
+        self.music_shuffle_var.set(config.music_shuffle)
+        self.music_fade_var.set(f"{config.music_fade_seconds:g}")
+        self.music_device_var.set(config.music_output_device)
+        self.music_pin_var.set(config.music_pin)
+        self.music_volume_var.set(config.music_volume)
+        self.music_volume_label_var.set(str(config.music_volume))
+        self.music_playlists_text.delete("1.0", tk.END)
+        self.music_playlists_text.insert("1.0", config.music_playlists)
+        self.music_rules_text.delete("1.0", tk.END)
+        self.music_rules_text.insert("1.0", config.music_rules)
+        self._refresh_music_playlists()
 
     def save_config(self) -> None:
         """Save configuration to file"""
@@ -2467,6 +2714,10 @@ class MatchBoxGUI:
         _ = self.stop_sync_button.config(state=tk.NORMAL if sync_running else tk.DISABLED)
         _ = self.sync_status_var.set("Sync: Running" if sync_running else "Sync: Stopped")
 
+        music = status.get('music')
+        if isinstance(music, dict):
+            self._apply_music_status(cast(dict[str, object], music))
+
     def log_to_gui(self, level: str, message: str) -> None:
         """Log message to GUI (called by GUILogHandler)"""
         _ = self.log_text.config(state=tk.NORMAL)
@@ -2492,6 +2743,7 @@ class MatchBoxGUI:
             # Stop Companion and robot photo background workers
             self.matchbox.companion.stop()
             self.matchbox.robot_photos.stop()
+            self.matchbox.music.shutdown()
 
             # Always tear down web server and mDNS on app close
             if self.matchbox.ws_broadcaster:
