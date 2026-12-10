@@ -28,6 +28,7 @@ MatchBox is a standalone application that integrates with OBS and the *FIRST®* 
 - **Full remote administration**: Set an instance password, and you can have your team connect to MatchBox from anywhere, whether across the room or across the whole world, as long as you have an internet connection
   - Set your own admin password to open the admin page from any device, here or through the relay. Use the same one on every MatchBox you run, and one password opens them all
 - **Bitfocus Companion Integration**: Press Companion buttons and set Companion custom variables from the scoring system's match signals (preview, show match, match start, ...), so Stream Decks, tally lights, graphics, etc. can follow the match automatically
+- **Music**: Plays background music from folders of MP3s (one folder per playlist). Rules switch playlists when the scoring system sends a message (for example walk-in music on match preview, silence at match start, between-match music when scores are posted), and the Music tab, the web admin or a Companion button switches it by hand (lunch, awards...). Playlists fade between each other and carry on where they left off
 - **Robot Photos**: A phone-friendly page on the local web server for photographing robots. Photographers pick the team from the event's team list, backgrounds are removed automatically, and every photo is fitted onto the same size canvas and saved under its team number, ready to use in overlays and galleries. Optionally, each robot can be photographed twice: with red and with blue alliance signs
 - **Clipping continues even if the internet doesn't**: Internet at the event dropped out?  No worries!  MatchBox handles match clipping locally, and will upload the clips whenever internet returns.  No more loosing match footage forever because the internet dropped out for a time; MatchBox only needs the local connection to the scoring system to keep clipping away.
 
@@ -104,6 +105,20 @@ MatchBox can react to the scoring system's signals by pressing Companion buttons
 4. Optionally create the custom variables `matchbox_event`, `matchbox_field` and `matchbox_match` in Companion (Variables → Custom Variables). MatchBox updates them before pressing any buttons, so button text and triggers can show e.g. `$(custom:matchbox_match)`.
 
 Companion calls never delay scene switching or clipping: if Companion is unreachable MatchBox just logs a warning (at most every 30 seconds) and carries on. If you run `matchbox-cli.py` on the same computer as Companion, change `--web-port` (the CLI also defaults to 8000).
+
+### Music
+1. In the **Music** tab (desktop app or web admin), tick **Play music from MatchBox** and list the playlists, one per line: `Name = folder` (**Add folder…** fills a line in). Every audio file in the folder and its subfolders is in the playlist (MP3, M4A, FLAC, WAV, OGG).
+2. Add rules for the scoring system's messages, one per line: `MESSAGE = action`, for example:
+   ```
+   SHOW_PREVIEW = play Walk-in
+   MATCH_START = stop
+   MATCH_POST = play Between matches
+   ```
+   Actions are `play <playlist>`, `stop`, `pause`, `resume`, `next` and `volume <0-100>`. Messages from both scoring system streams work (`SHOW_PREVIEW`, `SHOW_MATCH`, `START_MATCH`, `MATCH_LOAD`, `MATCH_START`, `MATCH_ABORT`, `MATCH_COMMIT`, `MATCH_POST`...; the web admin's Scoring Events tab shows them all). Playing the playlist that is already playing does nothing, so repeated messages never restart it.
+3. Switch by hand from the Music tab: pick a playlist and **Play**, or click its button in the web admin. **Pause**, **Next track**, **Stop** and the volume slider are there too.
+4. From Companion, add buttons using the **Generic HTTP Requests** module (GET or POST): `http://ftcvideo.local/music/api/play?playlist=Lunch`, `/music/api/stop`, `/pause`, `/resume`, `/toggle`, `/next`, `/volume?value=60` (or `value=+5`/`-5`) and `/status`. These are open to the local network; set a **Control PIN** to require `&pin=...`. With Companion's custom variables on, MatchBox also sets `matchbox_music` to the playlist playing (or `Stopped`).
+
+Switching playlist, pausing and stopping fade out (**Fade**, 2 s by default), and each playlist remembers its track and position. Pick the sound card under **Audio output** (empty = the computer's default). Music is decoded by MatchBox's ffmpeg and played with `sounddevice` (on Linux, install PortAudio: `sudo apt install libportaudio2`).
 
 ### Robot Photos
 1. Optionally list the event's teams in the **Photos** tab (one per line: `number name`; text pasted from a spreadsheet works). MatchBox also tries to read the team list from the scoring system, and merges the two.

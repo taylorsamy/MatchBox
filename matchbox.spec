@@ -40,6 +40,7 @@ datas += [('./web_photos', 'web_photos')]
 datas += [('./web_overlays', 'web_overlays')]
 datas += [('./web_api', 'web_api')]
 hiddenimports += collect_submodules('zeroconf') # https://github.com/pyinstaller/pyinstaller-hooks-contrib/issues/840
+hiddenimports += ['sounddevice']  # music.py imports it lazily; its hook bundles PortAudio on Windows/macOS
 
 # Download and bundle ffmpeg binaries
 def download_ffmpeg():

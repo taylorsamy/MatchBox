@@ -203,6 +203,11 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                 self._handle_overlays_get(path, parse_qs(parsed.query))
                 return
 
+            # Music control URLs for Companion etc.: open to the local network (optional music PIN)
+            if path.startswith('/music/api/'):
+                self._handle_music_remote(path, parse_qs(parsed.query))
+                return
+
             # Auth check for /admin/*, /api/*, and /obs-web/*
             if path.startswith('/admin') or path.startswith('/api/') or path.startswith('/obs-web'):
                 if not self._check_auth():
@@ -216,6 +221,10 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
 
             if path == '/api/photos':
                 self.send_json(self._photos_payload())
+                return
+
+            if path == '/api/music':
+                self.send_json(self._music_payload())
                 return
 
             if path == '/api/scoring-events':
@@ -298,11 +307,26 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                 self._handle_photo_upload(parse_qs(parsed.query))
                 return
 
+            # Music control URLs (Companion's Generic HTTP module may POST)
+            if path.startswith('/music/api/'):
+                self._handle_music_remote(path, parse_qs(parsed.query))
+                return
+
             # Auth check for /api/*
             if path.startswith('/api/'):
                 if not self._check_auth():
                     self.send_json({'error': 'Unauthorized'}, 401)
                     return
+
+            if path.startswith('/api/music/'):
+                try:
+                    body = cast(object, self.read_body())  # may not be an object
+                except ValueError:
+                    body = {}
+                params = {str(k): str(v) for k, v in cast(dict[object, object], body).items()
+                          if isinstance(v, (str, int, float))} if isinstance(body, dict) else {}
+                self._music_command(path[len('/api/music/'):], params, 'web admin')
+                return
 
             if path == '/api/start':
                 if self._core.running:
@@ -436,6 +460,67 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
         def do_PUT(self) -> None:
             # Treat PUT same as POST for API
             self.do_POST()
+
+        # ---- Music
+
+        def _music_payload(self) -> dict[str, object]:
+            from music import output_devices, playback_problem
+            return {
+                'status': self._core.music.status(),
+                'devices': output_devices(),
+                'problems': self._core.music.validate(),
+                'playback_problem': playback_problem(),
+            }
+
+        def _handle_music_remote(self, path: str, query: dict[str, list[str]]) -> None:
+            """/music/api/<status|play|stop|pause|resume|toggle|next|volume>?playlist=...&value=...&pin=...
+
+            Simple URLs for a Companion button (Generic HTTP module, GET or POST)."""
+            params = {k: v[0] for k, v in query.items() if v}
+            pin = self._core.config.music_pin
+            if pin:
+                given = params.get('pin') or self.headers.get('X-Music-Pin') or ''
+                if not hmac.compare_digest(given.encode('utf-8'), pin.encode('utf-8')):
+                    self.send_json({'ok': False, 'error': 'Wrong or missing music PIN (add ?pin=...)'}, 403)
+                    return
+            self._music_command(path[len('/music/api/'):].strip('/'), params, 'remote')
+
+        def _music_command(self, action: str, params: dict[str, str], source: str) -> None:
+            music = self._core.music
+            action = action.strip('/').lower()
+            error: str | None
+            if action in ('', 'status'):
+                self.send_json({'ok': True, **music.status()})
+                return
+            if action == 'play':
+                playlist = params.get('playlist') or params.get('name') or ''
+                error = music.play(playlist, source) if playlist else 'add ?playlist=<name>'
+            elif action == 'stop':
+                error = music.stop(source)
+            elif action == 'pause':
+                error = music.pause(source)
+            elif action == 'resume':
+                error = music.resume(source)
+            elif action == 'toggle':
+                error = music.resume(source) if music.status().get('state') == 'paused' else music.pause(source)
+            elif action == 'next':
+                error = music.next_track(source)
+            elif action == 'volume':
+                raw = params.get('value', params.get('volume', '')).strip()
+                try:
+                    value = int(raw)
+                    if raw[:1] in '+-':  # relative: volume?value=+5
+                        value += self._core.config.music_volume
+                    error = music.set_volume(value, source)
+                except ValueError:
+                    error = 'add ?value=<0-100> (or +5 / -5)'
+            else:
+                self.send_json({'ok': False, 'error': f"unknown music action '{action}'"}, 404)
+                return
+            if error:
+                self.send_json({**music.status(), 'ok': False, 'error': error}, 400)
+            else:
+                self.send_json({'ok': True, **music.status()})
 
         # ---- Robot photos
 

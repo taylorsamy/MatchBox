@@ -32,7 +32,7 @@ Note: There is no test suite.
 
 **Type checking:**
 ```bash
-basedpyright matchbox.py matchbox-cli.py matchbox-sync.py build.py web_api/ local_video_processor.py companion.py robot_photos.py team_list.py scoring_events.py match_lineup.py
+basedpyright matchbox.py matchbox-cli.py matchbox-sync.py build.py web_api/ local_video_processor.py companion.py robot_photos.py team_list.py scoring_events.py match_lineup.py music.py
 ```
 
 The project uses **basedpyright** in strict mode. When writing or modifying code:
@@ -58,6 +58,8 @@ The project uses **basedpyright** in strict mode. When writing or modifying code
 **local_video_processor.py** - Video clipping engine that uses ffmpeg subprocess calls to extract match segments from OBS recordings
 
 **companion.py** - Bitfocus Companion integration. `CompanionClient.handle_message()` is called for every scoring-system WebSocket message; it queues Companion HTTP API calls (button press by `page/row/column`, custom variables) on a background thread so Companion can never block the asyncio loop. Mappings are the text setting `companion_mappings` (`SIGNAL = page/row/column`)
+
+**music.py** - Background music. `MusicPlayer` plays one playlist at a time: playlists are the text setting `music_playlists` (`Name = folder` per line, `parse_playlists()`), rules the text setting `music_rules` (`MESSAGE = play <playlist>|stop|pause|resume|next|volume <n>`, `parse_rules()`). `handle_message()` is called with every message from both scoring streams (the display stream's `type`, the match event stream's `updateType`; backlog messages are not passed). The bundled ffmpeg decodes each track to 48 kHz s16 PCM, numpy applies volume and fades, `sounddevice` plays it (`OutputFactory`, swappable for tests), on one daemon worker driven by a `Condition` and a command generation counter. `play` of the current playlist is a no-op; each playlist keeps its order/track/position (`_PlaylistState`). Manual control: the Music tab, `/api/music[/<action>]` (authenticated, web admin) and `/music/api/<action>` (open to the local network for Companion's Generic HTTP module, optional `music_pin`). Changes call the core's `_on_music_change()`, which updates the status and Companion's `matchbox_music` variable
 
 **robot_photos.py** - Robot photo pipeline. `RobotPhotoProcessor` stores uploads under `<clips_dir>/robot_photos/` (`originals/`, `processed/<key>.png`, `thumbs/`), where a photo's key is `<team>` or, with the `robot_photo_alliance_colors` option (two photos per team), `<team>-red` / `<team>-blue` (`photo_key()`, `PHOTO_KEY_RE`; jobs, status and listing are per key). It processes them one at a time on a worker thread: EXIF rotate, background removal through `onnxruntime` (`BackgroundRemover`; models in `MODEL_SPECS` with per-model input size/normalisation; default `birefnet-512`, low-resource `u2net`; downloaded lazily to `~/.u2net`, SHA-256 pinned; memory arena off; released after 10 idle minutes), then `RobotPhotoProcessor._clean_up()`: people removal (`people_mask()`: YOLOX-S person boxes + `u2net_human_seg`, the `HELPER_SPECS`/`PEOPLE_MODELS`; skipped with a logged warning if unavailable), `keep_main_subject()` (largest blob only, plus big pieces right next to it; pure numpy run-length connected components, no OpenCV), a second model pass on a crop around the robot (`zoom_box()`), limited to near the first result (`limit_to_near()`), then crop to subject and fit onto a fixed transparent canvas. Pillow/numpy/onnxruntime are imported lazily; without the model/onnxruntime photos are still resized and flagged `bg_removed: false`. Model choices and the clean-up steps are backed by `experiments/background_removal/` (`benchmark.py` compares models; `cleanup.py` is round 3, the clean-up on real event photos)
 
@@ -104,6 +106,7 @@ FTC Scoring WebSocket → MatchBoxCore → OBS Scene Switch
 - Web server: ThreadingHTTPServer with multi-threaded request handling
 - WebSocket server: Separate daemon thread with its own asyncio event loop
 - Companion: one daemon worker thread draining a queue of HTTP requests
+- Music: one daemon worker thread (started on the first play) that runs an ffmpeg decoder per track and writes to the audio output
 - Robot photos: one daemon worker thread processing uploads sequentially (ONNX session limited to 2 threads so OBS isn't starved)
 - Team list: short-lived daemon thread refreshing the scoring system's team list (cached 5 min)
 - mDNS: Separate daemon thread for Zeroconf registration

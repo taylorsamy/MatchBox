@@ -487,3 +487,21 @@ table.scoring-summary { border-collapse: collapse; width: 100%; font-size: 13px;
     overflow-x: auto;
     color: var(--text);
 }
+
+/* Music tab */
+.music-now { margin-bottom: 12px; }
+.music-state { font-size: 22px; font-weight: 600; }
+.music-state.playing { color: var(--green); }
+.music-state.paused { color: var(--yellow); }
+.music-track { color: var(--text-muted); margin-top: 4px; min-height: 1.2em; }
+.music-error { color: var(--red); margin-bottom: 10px; }
+.music-playlists { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.music-playlists .btn { min-width: 120px; padding: 10px 16px; }
+.music-playlists .btn.current { background: var(--accent); border-color: var(--accent); color: #fff; }
+.music-playlists .empty { color: var(--text-muted); }
+.music-controls { align-items: center; gap: 8px; }
+.music-controls .music-volume-label { min-width: 0; margin-left: 12px; }
+.music-controls input[type=range] { width: 180px; }
+.music-problems { margin: 8px 0 0 18px; color: var(--yellow); font-size: 13px; }
+.music-urls { margin: 6px 0 8px 18px; font-size: 13px; color: var(--text-muted); line-height: 1.8; }
+.music-urls code, .music-url { color: var(--text); font-family: monospace; }

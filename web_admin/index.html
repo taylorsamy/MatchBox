@@ -54,6 +54,7 @@
     <button class="tab-btn" data-tab="sync">Sync</button>
     <button class="tab-btn" data-tab="tunnel">Remote Access</button>
     <button class="tab-btn" data-tab="companion">Companion</button>
+    <button class="tab-btn" data-tab="music">Music</button>
     <button class="tab-btn" data-tab="photos">Robot Photos</button>
     <button class="tab-btn" data-tab="logs">Logs</button>
     <button class="tab-btn" data-tab="scoring">Scoring Events</button>
@@ -79,6 +80,10 @@
         <div class="overview-card">
             <div class="label">Clips</div>
             <div class="value" id="status-clips">--</div>
+        </div>
+        <div class="overview-card">
+            <div class="label">Music</div>
+            <div class="value" id="status-music">--</div>
         </div>
     </div>
 </div>
@@ -275,7 +280,7 @@
                 <input type="checkbox" id="cfg-companion-variables"> Also set custom variables
             </label>
         </div>
-        <p class="form-hint" style="margin-left:0;">Sets <code>matchbox_event</code>, <code>matchbox_field</code> and <code>matchbox_match</code>. Create them first in Companion under Variables &rarr; Custom Variables, then use them in button text or triggers.</p>
+        <p class="form-hint" style="margin-left:0;">Sets <code>matchbox_event</code>, <code>matchbox_field</code> and <code>matchbox_match</code> (and <code>matchbox_music</code> when MatchBox plays music). Create them first in Companion under Variables &rarr; Custom Variables, then use them in button text or triggers.</p>
     </div>
 
     <div class="form-section">
@@ -283,6 +288,83 @@
         <textarea id="cfg-companion-mappings" rows="8" spellcheck="false" placeholder="START_MATCH = 1/0/0"></textarea>
         <p class="form-hint" style="margin-left:0;">One mapping per line: <code>SCORING_SYSTEM_MESSAGE = page/row/column</code>. Separate several buttons with commas. Lines starting with # are ignored.
             Known signals: <code>SHOW_PREVIEW</code>, <code>SHOW_MATCH</code>, <code>START_MATCH</code>. Any other message type the scoring system sends is written to the log once, so you can map it too.</p>
+    </div>
+</div>
+
+<!-- Music Tab -->
+<div class="tab-content" id="tab-music">
+    <div class="form-section">
+        <h2>Now Playing</h2>
+        <div class="music-now">
+            <div class="music-state" id="music-state">Stopped</div>
+            <div class="music-track" id="music-track"></div>
+        </div>
+        <p class="music-error" id="music-error" hidden></p>
+        <div class="music-playlists" id="music-playlist-buttons"></div>
+        <div class="form-row music-controls">
+            <button class="btn btn-secondary btn-sm" id="btn-music-pause">Pause</button>
+            <button class="btn btn-secondary btn-sm" id="btn-music-next">Next track</button>
+            <button class="btn btn-danger btn-sm" id="btn-music-stop">Stop</button>
+            <label for="music-volume" class="music-volume-label">Volume</label>
+            <input type="range" id="music-volume" min="0" max="100" step="1" value="80">
+            <span id="music-volume-value">80</span>
+        </div>
+        <p class="form-hint" style="margin-left:0;">Click a playlist to switch to it (for lunch, awards and so on). Each playlist carries on where it left off. The rules below can still change the music when the scoring system sends a message.</p>
+    </div>
+
+    <div class="form-section">
+        <h2>Music Settings</h2>
+        <div class="form-row">
+            <label for="cfg-music-enabled">
+                <input type="checkbox" id="cfg-music-enabled"> Play music from MatchBox
+            </label>
+        </div>
+        <div class="form-row">
+            <label for="cfg-music-shuffle">
+                <input type="checkbox" id="cfg-music-shuffle"> Shuffle playlists
+            </label>
+        </div>
+        <div class="form-row">
+            <label for="cfg-music-fade">Fade when switching (seconds)</label>
+            <input type="number" id="cfg-music-fade" min="0" max="30" step="0.5" placeholder="2">
+        </div>
+        <div class="form-row">
+            <label for="cfg-music-device">Audio output</label>
+            <select id="cfg-music-device"><option value="">Computer's default output</option></select>
+        </div>
+        <div class="form-row">
+            <label for="cfg-music-pin">Control PIN (optional)</label>
+            <input type="text" id="cfg-music-pin" placeholder="Leave blank for no PIN" autocomplete="off">
+        </div>
+        <p class="form-hint" style="margin-left:0;" id="music-playback-problem" hidden></p>
+    </div>
+
+    <div class="form-section">
+        <h2>Playlists</h2>
+        <textarea id="cfg-music-playlists" rows="6" spellcheck="false" placeholder="Walk-in = C:\Music\Walk-in&#10;Lunch = C:\Music\Lunch"></textarea>
+        <p class="form-hint" style="margin-left:0;">One playlist per line: <code>Name = folder</code>, where the folder holds the music files (MP3, M4A, FLAC, WAV or OGG; subfolders are included). The folder is on the computer running MatchBox. Lines starting with # are ignored.</p>
+    </div>
+
+    <div class="form-section">
+        <h2>Scoring System Rules</h2>
+        <textarea id="cfg-music-rules" rows="6" spellcheck="false" placeholder="SHOW_PREVIEW = play Walk-in&#10;MATCH_START = stop&#10;MATCH_POST = play Between matches"></textarea>
+        <p class="form-hint" style="margin-left:0;">One rule per line: <code>SCORING_SYSTEM_MESSAGE = action</code>. Actions: <code>play &lt;playlist&gt;</code>, <code>stop</code>, <code>pause</code>, <code>resume</code>, <code>next</code>, <code>volume &lt;0-100&gt;</code>.
+            Messages: <code>SHOW_PREVIEW</code>, <code>SHOW_MATCH</code>, <code>START_MATCH</code> (audience display) and <code>MATCH_LOAD</code>, <code>MATCH_START</code>, <code>MATCH_ABORT</code>, <code>MATCH_COMMIT</code>, <code>MATCH_POST</code> (match events); the Scoring Events tab shows everything the scoring system sends.
+            Playing the playlist that is already playing does nothing, so it never restarts.</p>
+        <ul class="music-problems" id="music-problems"></ul>
+        <p class="form-hint" style="margin-left:0;">Save Config to apply changes.</p>
+    </div>
+
+    <div class="form-section">
+        <h2>Companion Buttons</h2>
+        <p class="form-hint" style="margin-left:0; font-size:13px;">Use Companion's <b>Generic HTTP Requests</b> module (GET or POST) with these URLs to control the music from a button:</p>
+        <ul class="music-urls">
+            <li><span class="music-url" data-path="/music/api/play?playlist=Lunch"></span></li>
+            <li><span class="music-url" data-path="/music/api/stop"></span> &middot; <code>/pause</code> &middot; <code>/resume</code> &middot; <code>/toggle</code> &middot; <code>/next</code></li>
+            <li><span class="music-url" data-path="/music/api/volume?value=60"></span> (or <code>value=+5</code> / <code>value=-5</code>)</li>
+            <li><span class="music-url" data-path="/music/api/status"></span> (JSON: state, playlist, track, volume)</li>
+        </ul>
+        <p class="form-hint" style="margin-left:0; font-size:13px;">With a control PIN, add <code>&amp;pin=&lt;PIN&gt;</code> (or <code>?pin=</code>). With &ldquo;Also set custom variables&rdquo; on the Companion tab, MatchBox sets <code>matchbox_music</code> to the playlist playing (or <code>Stopped</code>) for button text and feedback; create it under Variables &rarr; Custom Variables.</p>
     </div>
 </div>
 

@@ -42,6 +42,7 @@ KNOWN_EVENTS: tuple[str, ...] = ("SHOW_PREVIEW", "SHOW_MATCH", "START_MATCH")
 VARIABLE_EVENT = "matchbox_event"
 VARIABLE_FIELD = "matchbox_field"
 VARIABLE_MATCH = "matchbox_match"
+VARIABLE_MUSIC = "matchbox_music"  # the playlist playing (music.py), or "Stopped"
 
 REQUEST_TIMEOUT_SECONDS = 2.0
 FAILURE_LOG_INTERVAL_SECONDS = 30.0
@@ -134,6 +135,11 @@ class CompanionClient:
             self._handle_message(message)
         except Exception as e:
             logger.error(f"Companion: unexpected error handling message: {e}")
+
+    def set_variable(self, name: str, value: str) -> None:
+        """Set a Companion custom variable, if the integration and its variables are turned on.  Never blocks."""
+        if self._config.companion_enabled and self._config.companion_set_variables:
+            self._enqueue_variable(name, value)
 
     def validate(self) -> list[str]:
         """Problems with the current settings (for the UI)."""
