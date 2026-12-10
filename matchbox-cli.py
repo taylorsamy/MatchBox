@@ -33,6 +33,9 @@ Examples:
     _ = ftc_group.add_argument("--event-code", required=True, help="FTC Event Code (required)")
     _ = ftc_group.add_argument("--scoring-host", default="localhost", help="Scoring system host (default: localhost)")
     _ = ftc_group.add_argument("--scoring-port", type=int, default=80, help="Scoring system port (default: 80)")
+    _ = ftc_group.add_argument("--scoring-username", default="", help="Scoring system login, for blanking the field screens after each match")
+    _ = ftc_group.add_argument("--scoring-password", default="", help="Scoring system password (or set scoring_password in the config file)")
+    _ = ftc_group.add_argument("--blank-after-match", action="store_true", help="Blank the field screens when each match ends (needs the scoring system login)")
     _ = ftc_group.add_argument("--no-scoring", action="store_true", help="Run without the scoring system (no match events), e.g. to test other features")
 
     # OBS Settings
@@ -101,6 +104,9 @@ Examples:
     if cast(str, args.output_dir): config.output_dir = cast(str, args.output_dir)
     if cast(int, args.web_port): config.web_port = cast(int, args.web_port)
     if cast(bool, args.no_scoring): config.scoring_enabled = False
+    if cast(str, args.scoring_username): config.scoring_username = cast(str, args.scoring_username)
+    if cast(str, args.scoring_password): config.scoring_password = cast(str, args.scoring_password)
+    if cast(bool, args.blank_after_match): config.blank_enabled = True
     if cast(bool, args.no_obs): config.obs_enabled = False
     if cast(str, args.field1_scene): config.field_scene_mapping = {
         1: cast(str, args.field1_scene),
@@ -170,6 +176,13 @@ Examples:
             print(f"❌ Error testing FTC connection: {e}")
             sys.exit(1)
 
+        if config.scoring_username:
+            print("Testing the scoring system login...")
+            ok, message = matchbox.scoring_control.check_login()
+            print("✅ Scoring system login successful" if ok else f"❌ Scoring system login failed: {message}")
+            if not ok:
+                sys.exit(1)
+
         print("✅ All connections successful!")
         return
 
@@ -178,6 +191,8 @@ Examples:
     print(f"Event Code: {config.event_code}")
     print(f"Scoring System: {config.scoring_host}:{config.scoring_port}" if config.scoring_enabled else "Scoring System: not connecting (turned off)")
     print(f"OBS WebSocket: {config.obs_host}:{config.obs_port}" if config.obs_enabled else "OBS WebSocket: not connecting (turned off)")
+    if config.blank_enabled:
+        print(f"Field screens: blanked {config.blank_delay_seconds:g} s after each match ({config.blank_commands})")
     print(f"Match clips will be available at: http://localhost:{config.web_port}")
     print()
     print("Press Ctrl+C to stop")

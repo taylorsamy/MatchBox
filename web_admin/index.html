@@ -128,6 +128,37 @@
         </div>
     </div>
 
+    <div class="form-section">
+        <h2>Blank the Field Screens After Each Match</h2>
+        <div class="form-row">
+            <label for="cfg-blank-enabled">
+                <input type="checkbox" id="cfg-blank-enabled"> Blank the field screens when a match ends
+            </label>
+        </div>
+        <div class="form-row">
+            <label for="cfg-scoring-username">Scoring System Username</label>
+            <input type="text" id="cfg-scoring-username" autocomplete="off">
+            <label for="cfg-scoring-password">Password</label>
+            <input type="password" id="cfg-scoring-password" autocomplete="new-password">
+        </div>
+        <div class="form-row">
+            <label for="cfg-blank-commands">Commands to Send</label>
+            <input type="text" id="cfg-blank-commands" placeholder="blank">
+            <label for="cfg-blank-delay">Seconds After the Match</label>
+            <input type="number" id="cfg-blank-delay" step="0.05" min="0" placeholder="0.25">
+        </div>
+        <div class="form-row">
+            <label for="cfg-blank-on-abort">
+                <input type="checkbox" id="cfg-blank-on-abort" checked> Also blank straight away when a match is aborted
+            </label>
+        </div>
+        <p class="form-hint" style="margin-left:0;">MatchBox logs in to the scoring system with this account (it needs scorekeeper access) and, when the match timer runs out (the start plus the Match Duration in Video Settings, plus the seconds above), sends each command like the scoring system's control page buttons: <code>blank</code>, or e.g. <code>blank, video</code>.</p>
+        <div class="form-row">
+            <button class="btn btn-secondary btn-sm" id="btn-blank-test-login">Test login</button>
+            <button class="btn btn-secondary btn-sm" id="btn-blank-now">Blank now</button>
+        </div>
+    </div>
+
     <p class="form-hint" style="margin-left:0;">Untick a connection to start MatchBox without it, e.g. to try the web pages, robot photos or Companion without a scoring system or OBS. Without the scoring system there are no match events; without OBS there is no scene switching and no match clips. The event code is still needed. Takes effect at the next Start.</p>
 
 

@@ -92,6 +92,7 @@ from music import MusicPlayer, output_devices, parse_playlists
 from robot_photos import RobotPhotoProcessor
 from team_list import TeamDirectory
 from match_lineup import LineupStore, LiveMatch, Lineup, MatchResult, Screen
+from field_blank import MatchEndBlanker, ScoringControl
 from scoring_events import (
     STREAM_DISPLAY, ScoringEventLog, display_stream_url, match_stream_url, record_match_event_stream,
 )
@@ -198,6 +199,13 @@ class MatchBoxConfig:
         self.music_fade_seconds: float = 2.0
         self.music_output_device: str = ''  # empty = the computer's default output
         self.music_pin: str = ''  # if set, the /music/api/ control URLs (for Companion) must include ?pin=
+        # Blank the field screens when a match ends (field_blank.py): needs a scoring system login
+        self.blank_enabled: bool = False
+        self.scoring_username: str = ''
+        self.scoring_password: str = ''
+        self.blank_commands: str = 'blank'  # FTC Live control commands to send, comma-separated (e.g. "blank, video")
+        self.blank_delay_seconds: float = 0.25  # after the match duration (match_duration_seconds)
+        self.blank_on_abort: bool = True  # also blank straight away when a running match is aborted
 
 class MatchBoxCore:
     """Core MatchBox functionality combining OBS switching and video autosplitting"""
@@ -262,6 +270,10 @@ class MatchBoxCore:
 
         # Latest previewed match (SHOW_PREVIEW), for the match lineup overlay
         self.match_lineup: LineupStore = LineupStore()
+
+        # Blank the field screens when the overlay's match timer runs out (logs in to the scoring system)
+        self.scoring_control: ScoringControl = ScoringControl(self.config)
+        self.match_end_blanker: MatchEndBlanker = MatchEndBlanker(self.config, self.scoring_control)
         self._match_stream_task: asyncio.Task[None] | None = None
 
     def register_status_callback(self, callback: Callable[[dict[str, object]], None]) -> None:
@@ -884,8 +896,8 @@ class MatchBoxCore:
                         # Music rules (play/stop playlists; never blocks or raises)
                         self.music.handle_message(data)
 
-                        # Match lineup overlay follows SHOW_PREVIEW
-                        self._log_overlay_screen(self.match_lineup.update(data))
+                        # Match lineup overlay follows SHOW_PREVIEW; its match timer blanks the field screens
+                        self._on_overlay_screen(self.match_lineup.update(data))
 
                         if data.get("type") == "SHOW_PREVIEW" or data.get("type") == "SHOW_MATCH":
                             # Extract field number
@@ -950,8 +962,17 @@ class MatchBoxCore:
 
     def _on_match_event(self, data: object) -> None:
         """A match event stream message: show, start, abort and posted results go to the match overlay"""
-        self._log_overlay_screen(self.match_lineup.update(data))
+        self._on_overlay_screen(self.match_lineup.update(data))
         self.music.handle_message(data)
+
+    def _on_overlay_screen(self, screen: Screen | None) -> None:
+        """The overlay changed screen (on the asyncio loop): log it and follow its match timer"""
+        self._log_overlay_screen(screen)
+        self.match_end_blanker.on_screen(screen)
+
+    def blank_field_screens(self) -> bool:
+        """Send the blank commands now (the "Blank now" buttons; blocks, so not on the asyncio loop)"""
+        return self.scoring_control.blank("sent by hand")
 
     @staticmethod
     def _log_overlay_screen(screen: Screen | None) -> None:
@@ -1591,6 +1612,9 @@ class MatchBoxCore:
         if task is not None and not task.done():
             _ = task.cancel()
 
+        # No end-of-match blank once stopped
+        self.match_end_blanker.cancel()
+
         # Close FTC WebSocket
         if self.ftc_websocket and not self.ftc_websocket.closed:
             await self.ftc_websocket.close()
@@ -1701,6 +1725,12 @@ class MatchBoxGUI:
         self.admin_password_status_var: tk.StringVar = tk.StringVar()
 
         # Companion settings
+        self.blank_enabled_var: tk.BooleanVar = tk.BooleanVar(value=False)
+        self.scoring_username_var: tk.StringVar = tk.StringVar()
+        self.scoring_password_var: tk.StringVar = tk.StringVar()
+        self.blank_commands_var: tk.StringVar = tk.StringVar()
+        self.blank_delay_var: tk.StringVar = tk.StringVar()
+        self.blank_on_abort_var: tk.BooleanVar = tk.BooleanVar(value=True)
         self.companion_enabled_var: tk.BooleanVar = tk.BooleanVar(value=False)
         self.companion_host_var: tk.StringVar = tk.StringVar()
         self.companion_port_var: tk.IntVar = tk.IntVar()
@@ -1780,6 +1810,9 @@ class MatchBoxGUI:
 
         # Connection settings tab
         self.create_connection_tab(notebook)
+
+        # Blank the field screens at the end of each match
+        self.create_field_screens_tab(notebook)
 
         # Scene mapping tab
         self.create_scene_mapping_tab(notebook)
@@ -1914,6 +1947,59 @@ class MatchBoxGUI:
 
         ttk.Button(conn_frame, text="Show scoring system events (debug page)", command=self.open_scoring_events).grid(
             row=9, column=0, columnspan=4, sticky=tk.W, pady=(10, 0))
+
+    def create_field_screens_tab(self, notebook: ttk.Notebook) -> None:
+        """Create the tab for blanking the field screens when a match ends (field_blank.py)"""
+        frame = ttk.Frame(notebook, padding="10")
+        notebook.add(frame, text="Field Screens")
+
+        ttk.Label(frame, text="Blank the Field Screens After Each Match", font=("", 12, "bold")).grid(
+            row=0, column=0, columnspan=4, sticky=tk.W, pady=(0, 5))
+        ttk.Checkbutton(frame, text="Blank the field screens when a match ends", variable=self.blank_enabled_var).grid(
+            row=1, column=0, columnspan=4, sticky=tk.W, pady=2)
+
+        ttk.Label(frame, text="Scoring System Username:").grid(row=2, column=0, sticky=tk.W, pady=2, padx=(0, 10))
+        ttk.Entry(frame, textvariable=self.scoring_username_var, width=30).grid(row=2, column=1, sticky=tk.W, pady=2)
+        ttk.Label(frame, text="Password:").grid(row=3, column=0, sticky=tk.W, pady=2, padx=(0, 10))
+        ttk.Entry(frame, textvariable=self.scoring_password_var, width=30, show="*").grid(row=3, column=1, sticky=tk.W, pady=2)
+
+        ttk.Label(frame, text="Commands to Send:").grid(row=4, column=0, sticky=tk.W, pady=2, padx=(0, 10))
+        ttk.Entry(frame, textvariable=self.blank_commands_var, width=30).grid(row=4, column=1, sticky=tk.W, pady=2)
+        ttk.Label(frame, text="Seconds After the Match:").grid(row=5, column=0, sticky=tk.W, pady=2, padx=(0, 10))
+        ttk.Entry(frame, textvariable=self.blank_delay_var, width=8).grid(row=5, column=1, sticky=tk.W, pady=2)
+        ttk.Checkbutton(frame, text="Also blank straight away when a match is aborted", variable=self.blank_on_abort_var).grid(
+            row=6, column=0, columnspan=4, sticky=tk.W, pady=2)
+
+        ttk.Label(frame, foreground="gray", text="\n".join([
+            "MatchBox logs in to the scoring system with this account (it needs scorekeeper access) and, when the",
+            "match timer runs out (the start plus the Match Duration in Video Settings, plus the seconds above),",
+            "sends each command, like the scoring system's control page buttons: \"blank\", or e.g. \"blank, video\".",
+        ])).grid(row=7, column=0, columnspan=4, sticky=tk.W, pady=(10, 0))
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=8, column=0, columnspan=4, sticky=tk.W, pady=(10, 0))
+        ttk.Button(buttons, text="Test login", command=self.test_scoring_login).pack(side=tk.LEFT, padx=(0, 5))
+        ttk.Button(buttons, text="Blank now", command=self.blank_field_screens_now).pack(side=tk.LEFT)
+
+    def test_scoring_login(self) -> None:
+        """Log in to the scoring system with the settings on screen (result is logged)"""
+        self.load_gui_to_config()
+        assert self.matchbox is not None
+        control = self.matchbox.scoring_control
+
+        def run() -> None:
+            ok, message = control.check_login()
+            if ok:
+                logger.info("✅ Scoring system login works")
+            else:
+                logger.error(f"❌ Scoring system login failed: {message}")
+        _ = threading.Thread(target=run, daemon=True).start()
+
+    def blank_field_screens_now(self) -> None:
+        """Send the blank commands now (result is logged)"""
+        self.load_gui_to_config()
+        assert self.matchbox is not None
+        _ = threading.Thread(target=self.matchbox.blank_field_screens, daemon=True).start()
 
     def open_scoring_events(self) -> None:
         """Open the web admin's Scoring Events page: every scoring system message with its full data"""
@@ -2503,6 +2589,16 @@ class MatchBoxGUI:
             self.admin_password_var.set("")
             logger.info("Admin password changed")
         self.update_admin_password_status()
+        # Field screen blanking
+        self.config.blank_enabled = self.blank_enabled_var.get()
+        self.config.scoring_username = self.scoring_username_var.get().strip()
+        self.config.scoring_password = self.scoring_password_var.get()
+        self.config.blank_commands = self.blank_commands_var.get().strip() or 'blank'
+        try:
+            self.config.blank_delay_seconds = max(0.0, float(self.blank_delay_var.get()))
+        except ValueError:
+            self.config.blank_delay_seconds = 0.25
+        self.config.blank_on_abort = self.blank_on_abort_var.get()
         # Companion settings
         self.config.companion_enabled = self.companion_enabled_var.get()
         self.config.companion_host = self.companion_host_var.get().strip() or '127.0.0.1'
@@ -2565,6 +2661,14 @@ class MatchBoxGUI:
         self.tunnel_allow_admin_var.set(config.tunnel_allow_admin)
         self.admin_password_var.set("")
         self.update_admin_password_status()
+
+        # Load field screen blanking settings
+        self.blank_enabled_var.set(config.blank_enabled)
+        self.scoring_username_var.set(config.scoring_username)
+        self.scoring_password_var.set(config.scoring_password)
+        self.blank_commands_var.set(config.blank_commands)
+        self.blank_delay_var.set(f"{config.blank_delay_seconds:g}")
+        self.blank_on_abort_var.set(config.blank_on_abort)
 
         # Load Companion settings
         self.companion_enabled_var.set(config.companion_enabled)
