@@ -963,8 +963,12 @@ class MatchBoxCore:
             name = screen.short_name or screen.match_name or "match"
             if screen.aborted_at is not None:
                 logger.info(f"⏱️ Match {name} aborted: overlay timer stopped")
+            elif screen.resync:
+                logger.info(f"⏱️ Match {name}: overlay timer resynced to the scoring system's clock ({screen.resync:+.2f} s)")
             elif screen.started_at is not None:
-                logger.info(f"⏱️ Match {name} started: overlay timer running")
+                synced = ("on the scoring system's clock" if screen.server_started_at is not None
+                          else "from when MatchBox received the start (no scoring system timestamp)")
+                logger.info(f"⏱️ Match {name} started: overlay timer running {synced}")
             else:
                 logger.info(f"Match {name} on screen" + ("" if screen.lineup else " (teams unknown: no preview seen)"))
         elif isinstance(screen, MatchResult):

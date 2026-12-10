@@ -20,7 +20,18 @@ previews a match on the audience display, with both alliances' teams::
 **During the match** - ``SHOW_MATCH`` (either stream) puts the match on screen, and the match
 start (``MATCH_START`` on the match event stream, or ``START_MATCH`` on the display stream,
 whichever comes first) starts its timer; ``MATCH_ABORT`` stops it.  The overlay counts the
-match's periods down from the start time MatchBox received.
+match's periods down from the start time.
+
+**Timer sync** - the start time is the scoring system's own: ``START_MATCH``'s ``ts`` (display
+stream, epoch ms on the scoring system's clock), or ``MATCH_START``'s ``updateTime`` (match event
+stream) if that comes first; a later ``START_MATCH`` still moves the start to its ``ts``.
+``ServerClock`` turns that into MatchBox's clock: every live message's timestamp (``ts`` /
+``updateTime``; not ``init`` replays or the backlog) is the scoring system's "now" when it sent
+it, so ``received - ts`` is the clock difference plus that message's delay, and the smallest value
+of the last few minutes is the best estimate of the difference alone.  Each later message on the
+field (``SCORE_UPDATE``s all through the match) refines it, and when the start moves by
+``RESYNC_SECONDS`` or more the match is returned again, so the overlay and anything scheduled on
+its timer follow.  Without timestamps the start is when MatchBox received it, as before.
 
 ``MATCH_POST`` and ``SHOW_MATCH`` don't name the teams, so they come from that match's earlier
 preview (matched by short name, e.g. ``Q10``; recent previews are kept for that), else the latest
@@ -35,12 +46,14 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass, replace
 from typing import Callable, cast
 
 ALLIANCES: tuple[str, ...] = ("red", "blue")
 PREVIEW_HISTORY = 200  # previews kept to find a result's teams (a long event day's matches)
+CLOCK_WINDOW_SECONDS = 300.0  # clock difference samples kept (long enough to span a match and its lead-up)
+RESYNC_SECONDS = 0.05  # a running match's start moves (and is returned again) by at least this much
 
 
 @dataclass(frozen=True)
@@ -85,8 +98,10 @@ class LiveMatch:
     match_name: str
     lineup: Lineup | None  # the match's preview, if MatchBox saw it
     shown_at: float
-    started_at: float | None = None  # when MatchBox received the match start (its clock)
+    started_at: float | None = None  # the match start on MatchBox's clock (see ``server_started_at``)
     aborted_at: float | None = None
+    server_started_at: float | None = None  # the start on the scoring system's clock (s), if it sent one
+    resync: float = 0.0  # how far the last clock resync moved ``started_at`` (0 for the start itself)
 
     @property
     def key(self) -> str:
@@ -106,6 +121,52 @@ class _MatchInfo:
     number: int
     field: int
     match_name: str
+    server_ts: float | None = None  # the message's ``ts`` / ``updateTime`` (s, scoring system clock)
+
+
+def server_timestamp(data: object) -> float | None:
+    """A live message's timestamp in seconds on the scoring system's clock: ``ts`` (display
+    stream) or ``updateTime`` (match event stream).  None if missing or an ``init`` replay."""
+    if not isinstance(data, dict):
+        return None
+    message = cast(dict[str, object], data)
+    if message.get("init") is True:
+        return None
+    raw = message.get("updateTime") if "updateType" in message else message.get("ts")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+        return None
+    return float(raw) / 1000.0
+
+
+class ServerClock:
+    """The difference between MatchBox's clock and the scoring system's (``local - server``, s).
+
+    Each sample is ``received - ts``: the difference plus how long the message took to arrive,
+    which is never negative, so the smallest sample of the last ``CLOCK_WINDOW_SECONDS`` is the
+    best estimate (a slow message never makes it worse; drift and clock changes move it in a few
+    minutes at most).  Not thread-safe: ``LineupStore`` holds its lock."""
+
+    def __init__(self, window: float = CLOCK_WINDOW_SECONDS) -> None:
+        self._window: float = window
+        self._samples: deque[tuple[float, float]] = deque()  # (received, received - ts)
+        self._offset: float | None = None
+
+    @property
+    def offset(self) -> float | None:
+        return self._offset
+
+    def sample(self, server_ts: float, received: float) -> None:
+        offset = received - server_ts
+        while self._samples and self._samples[-1][1] >= offset:  # keeps a rising queue: the front is the min
+            _ = self._samples.pop()
+        self._samples.append((received, offset))
+        while self._samples[0][0] < received - self._window:
+            _ = self._samples.popleft()
+        self._offset = self._samples[0][1]
+
+    def to_local(self, server_ts: float, received: float) -> float:
+        """A scoring system time on MatchBox's clock (``received`` if there's no estimate yet)."""
+        return received if self._offset is None else server_ts + self._offset
 
 
 def _match_info(data: object) -> _MatchInfo | None:
@@ -120,7 +181,8 @@ def _match_info(data: object) -> _MatchInfo | None:
     body = message.get("payload") if "updateType" in message else message.get("params")
     b = cast(dict[str, object], body) if isinstance(body, dict) else {}
     return _MatchInfo(kind, _str(b.get("shortName")), _int(b.get("number")),
-                      _int(b.get("field"), _int(message.get("field"))), _str(b.get("matchName")))
+                      _int(b.get("field"), _int(message.get("field"))), _str(b.get("matchName")),
+                      server_timestamp(message))
 
 
 def _int(value: object, default: int = 0) -> int:
@@ -226,6 +288,7 @@ class LineupStore:
         self._latest: Screen | None = None
         self._by_field: dict[int, Screen] = {}
         self._previews: OrderedDict[str, Lineup] = OrderedDict()  # match key -> its latest preview
+        self.clock: ServerClock = ServerClock()
 
     def update(self, data: object, backlog: bool = False) -> Screen | None:
         """Take a message from either scoring system stream; returns the new screen if it changed.
@@ -233,7 +296,13 @@ class LineupStore:
         ``SHOW_PREVIEW`` shows that match's lineup, ``SHOW_MATCH`` the match itself, whose timer
         starts at ``MATCH_START`` / ``START_MATCH`` and stops at ``MATCH_ABORT``, and
         ``MATCH_POST`` shows its result.  From the ``backlog`` replayed on connecting (old
-        commands) only previews are taken."""
+        commands) only previews are taken.  Every live message's timestamp also syncs the clock,
+        and a running match whose start moves with it is returned again (``resync`` set)."""
+        received = time.time()
+        server_ts = None if backlog else server_timestamp(data)
+        if server_ts is not None:
+            with self._lock:
+                self.clock.sample(server_ts, received)
         lineup = parse_preview(data)
         if lineup is not None:
             with self._lock:
@@ -262,12 +331,12 @@ class LineupStore:
             return None
         with self._lock:
             if info.kind in SHOW_MATCH_TYPES:
-                return self._show_match(info)
+                return self._show_match(info) or self._resync(info)
             if info.kind in START_TYPES:
-                return self._start(info)
+                return self._start(info, received)
             if info.kind in ABORT_TYPES:
-                return self._abort(info)
-        return None
+                return self._abort(info, received)
+            return self._resync(info)
 
     def _live(self, info: _MatchInfo) -> LiveMatch | None:
         """The match on screen that ``info`` is about (same field, and same match if it says)."""
@@ -302,25 +371,62 @@ class LineupStore:
         self._show(live)
         return live
 
-    def _start(self, info: _MatchInfo) -> LiveMatch | None:
+    def _start(self, info: _MatchInfo, received: float) -> LiveMatch | None:
         live = self._live(info)
         if live is None:  # started without being shown first
             live = self._show_match(info)
             if live is None:
                 return None
         if live.started_at is not None and live.aborted_at is None:
-            return None  # already running (the start comes on both streams)
-        live = replace(live, started_at=time.time(), aborted_at=None)
+            # Already running (the start comes on both streams): the display stream's START_MATCH
+            # ts is the start, so it replaces a MATCH_START updateTime that came first
+            if info.kind == "START_MATCH" and info.server_ts is not None and info.server_ts != live.server_started_at:
+                return self._resync_live(replace(live, server_started_at=info.server_ts))
+            return self._resync(info)
+        started = received if info.server_ts is None else self.clock.to_local(info.server_ts, received)
+        live = replace(live, started_at=started, aborted_at=None, server_started_at=info.server_ts, resync=0.0)
         self._show(live)
         return live
 
-    def _abort(self, info: _MatchInfo) -> LiveMatch | None:
+    def _abort(self, info: _MatchInfo, received: float) -> LiveMatch | None:
         live = self._live(info)
         if live is None or live.aborted_at is not None:
             return None
-        live = replace(live, aborted_at=time.time())
+        aborted = received if info.server_ts is None else self.clock.to_local(info.server_ts, received)
+        if live.started_at is not None:
+            aborted = max(aborted, live.started_at)
+        live = replace(live, aborted_at=min(aborted, received))
         self._show(live)
         return live
+
+    def _resync(self, info: _MatchInfo) -> LiveMatch | None:
+        """Move the running match on ``info``'s field to the latest clock estimate."""
+        live = self._live(info)
+        return None if live is None else self._resync_live(live)
+
+    def _resync_live(self, live: LiveMatch) -> LiveMatch | None:
+        """Put ``live`` (possibly with a new ``server_started_at``) in place of the stored match;
+        returns it if its start moved by ``RESYNC_SECONDS`` or more."""
+        moved = 0.0
+        if (live.server_started_at is not None and live.started_at is not None and live.aborted_at is None
+                and self.clock.offset is not None):
+            started = live.server_started_at + self.clock.offset
+            moved = started - live.started_at
+            live = replace(live, started_at=started)
+        stored = self._by_field.get(live.field)
+        if abs(moved) < RESYNC_SECONDS:
+            if live != stored:
+                self._replace(live)  # keep it exact, quietly
+            return None
+        live = replace(live, resync=moved)
+        self._replace(live)
+        return live
+
+    def _replace(self, live: LiveMatch) -> None:
+        """Update a match on screen without making it the latest screen if it isn't."""
+        if self._latest is self._by_field.get(live.field):
+            self._latest = live
+        self._by_field[live.field] = live
 
     def _show(self, screen: Screen) -> None:
         self._latest = screen
