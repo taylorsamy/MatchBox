@@ -95,6 +95,8 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btn-photos-reprocess').addEventListener('click', reprocessPhotos);
     document.getElementById('btn-photos-download').addEventListener('click', downloadPhotoModel);
     document.getElementById('btn-admin-password-remove').addEventListener('click', removeAdminPassword);
+    document.getElementById('btn-blank-test-login').addEventListener('click', () => blankAction('blank/test-login', 'Logged in to the scoring system.'));
+    document.getElementById('btn-blank-now').addEventListener('click', () => blankAction('blank', 'Sent.'));
     initScoringEvents();
     initMusic();
 
@@ -283,6 +285,14 @@ function populateConfigForm(cfg) {
     if (allowAdmin) allowAdmin.checked = cfg.tunnel_allow_admin !== false;
     renderAdminPassword(cfg);
 
+    // Field screen blanking
+    setChecked('cfg-blank-enabled', cfg.blank_enabled === true);
+    setVal('cfg-scoring-username', cfg.scoring_username);
+    setVal('cfg-scoring-password', cfg.scoring_password);
+    setVal('cfg-blank-commands', cfg.blank_commands);
+    setVal('cfg-blank-delay', cfg.blank_delay_seconds);
+    setChecked('cfg-blank-on-abort', cfg.blank_on_abort !== false);
+
     // Companion
     setChecked('cfg-companion-enabled', cfg.companion_enabled === true);
     setVal('cfg-companion-host', cfg.companion_host);
@@ -341,6 +351,12 @@ function getConfigFromForm() {
         tunnel_relay_url: getVal('cfg-tunnel-relay-url'),
         tunnel_password: getVal('cfg-tunnel-password'),
         tunnel_allow_admin: document.getElementById('cfg-tunnel-allow-admin')?.checked ?? true,
+        blank_enabled: getChecked('cfg-blank-enabled', false),
+        scoring_username: getVal('cfg-scoring-username').trim(),
+        scoring_password: getVal('cfg-scoring-password'),
+        blank_commands: getVal('cfg-blank-commands').trim() || 'blank',
+        blank_delay_seconds: (v => isNaN(v) ? 0.25 : Math.max(0, v))(parseFloat(getVal('cfg-blank-delay'))),
+        blank_on_abort: getChecked('cfg-blank-on-abort', true),
         companion_enabled: getChecked('cfg-companion-enabled', false),
         companion_host: getVal('cfg-companion-host').trim() || '127.0.0.1',
         companion_port: parseInt(getVal('cfg-companion-port')) || 8000,
@@ -755,6 +771,16 @@ function renderPhotos(data) {
         }
         grid.appendChild(tile);
     });
+}
+
+async function blankAction(path, done) {
+    try {
+        await API.post('config', getConfigFromForm());  // use the login shown
+        const result = await API.post(path);
+        alert(result.ok ? done : 'Error: ' + (result.error || 'Unknown') + ' (see the Logs tab)');
+    } catch(e) {
+        alert('Error: ' + e.message);
+    }
 }
 
 async function reprocessPhotos() {

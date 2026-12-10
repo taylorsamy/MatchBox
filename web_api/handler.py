@@ -395,6 +395,16 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                     self.send_json({'ok': False, 'error': str(e)}, 500)
                 return
 
+            if path == '/api/blank':  # send the end-of-match blank commands now
+                ok = self._core.blank_field_screens()
+                self.send_json({'ok': ok} if ok else {'ok': False, 'error': 'not sent'})
+                return
+
+            if path == '/api/blank/test-login':
+                ok, message = self._core.scoring_control.check_login()
+                self.send_json({'ok': ok} if ok else {'ok': False, 'error': message})
+                return
+
             if path == '/api/scoring-events/clear':
                 self._core.scoring_events.clear()
                 self.send_json({'ok': True})
