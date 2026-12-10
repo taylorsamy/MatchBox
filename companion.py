@@ -16,7 +16,8 @@ Mappings are a small text format, one per line (``#`` starts a comment)::
     SHOW_PREVIEW = 1/0/1, 1/0/2  # several buttons are fine
 
 The left side is the ``type`` of the scoring-system message.  Any type can be mapped;
-MatchBox logs each new message type it sees so you can discover their names.
+MatchBox logs each new message type it sees so you can discover their names.  ``MATCH_END``
+is MatchBox's own, sent when the match timer runs out (``match_lineup.MatchEndTimer``).
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("matchbox")
 
-KNOWN_EVENTS: tuple[str, ...] = ("SHOW_PREVIEW", "SHOW_MATCH", "START_MATCH")
+KNOWN_EVENTS: tuple[str, ...] = ("SHOW_PREVIEW", "SHOW_MATCH", "START_MATCH", "MATCH_END")
 
 VARIABLE_EVENT = "matchbox_event"
 VARIABLE_FIELD = "matchbox_field"

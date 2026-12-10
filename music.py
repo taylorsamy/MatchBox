@@ -15,11 +15,12 @@ stopping and pausing fade out over ``music_fade_seconds``.
 **Rules** (``music_rules``) say what a scoring-system message does, one per line, in the same style as
 the Companion mappings.  The left side is a message type from either scoring-system stream (display
 commands' ``type``, e.g. ``SHOW_PREVIEW``/``SHOW_MATCH``/``START_MATCH``, or match events'
-``updateType``, e.g. ``MATCH_START``/``MATCH_ABORT``/``MATCH_POST``)::
+``updateType``, e.g. ``MATCH_START``/``MATCH_ABORT``/``MATCH_POST``), or MatchBox's own ``MATCH_END``
+when the match timer runs out (``match_lineup.MatchEndTimer``)::
 
     SHOW_PREVIEW = play Walk-in
     MATCH_START = stop
-    MATCH_POST = play Between matches
+    MATCH_END = play Between matches
 
 Actions: ``play <playlist>``, ``stop``, ``pause``, ``resume``, ``next`` and ``volume <0-100>``.
 ``play`` of the playlist that's already playing does nothing, so repeated messages never restart it.
