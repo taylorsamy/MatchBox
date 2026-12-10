@@ -91,7 +91,7 @@ from companion import VARIABLE_MUSIC, CompanionClient
 from music import MusicPlayer, output_devices, parse_playlists
 from robot_photos import RobotPhotoProcessor
 from team_list import TeamDirectory
-from match_lineup import LineupStore, LiveMatch, Lineup, MatchResult, Screen
+from match_lineup import LineupStore, LiveMatch, Lineup, MatchEndTimer, MatchResult, Screen, match_end_message
 from field_blank import MatchEndBlanker, ScoringControl
 from scoring_events import (
     STREAM_DISPLAY, ScoringEventLog, display_stream_url, match_stream_url, record_match_event_stream,
@@ -168,6 +168,7 @@ class MatchBoxConfig:
             "# START_MATCH = 1/0/0",
             "# SHOW_PREVIEW = 1/0/1",
             "# SHOW_MATCH = 1/0/2",
+            "# MATCH_END = 1/0/3",
             "",
         ])
         # Robot photo settings (capture page is served at /photos/)
@@ -191,7 +192,7 @@ class MatchBoxConfig:
             "# Scoring system message = play <playlist> | stop | pause | resume | next | volume <0-100>",
             "# SHOW_PREVIEW = play Walk-in",
             "# MATCH_START = stop",
-            "# MATCH_POST = play Between matches",
+            "# MATCH_END = play Between matches",
             "",
         ])
         self.music_volume: int = 80  # 0-100
@@ -274,6 +275,9 @@ class MatchBoxCore:
         # Blank the field screens when the overlay's match timer runs out (logs in to the scoring system)
         self.scoring_control: ScoringControl = ScoringControl(self.config)
         self.match_end_blanker: MatchEndBlanker = MatchEndBlanker(self.config, self.scoring_control)
+        # MATCH_END, MatchBox's own message when that timer runs out, for Companion and music rules
+        self.match_end_timer: MatchEndTimer = MatchEndTimer(
+            lambda: float(self.config.match_duration_seconds), self._on_match_end)
         self._match_stream_task: asyncio.Task[None] | None = None
 
     def register_status_callback(self, callback: Callable[[dict[str, object]], None]) -> None:
@@ -969,6 +973,18 @@ class MatchBoxCore:
         """The overlay changed screen (on the asyncio loop): log it and follow its match timer"""
         self._log_overlay_screen(screen)
         self.match_end_blanker.on_screen(screen)
+        if isinstance(screen, LiveMatch) and screen.aborted_at is not None:
+            if self.match_end_timer.cancel(screen.field):
+                logger.info(f"⏱️ Match {screen.short_name or screen.match_name or 'match'} aborted: no MATCH_END")
+            return
+        _ = self.match_end_timer.on_screen(screen)
+
+    def _on_match_end(self, match: LiveMatch) -> None:
+        """The overlay's match timer ran out (on the asyncio loop): send MATCH_END to Companion and the music rules"""
+        logger.info(f"🏁 Match {match.short_name or match.match_name or 'match'} ended (match timer): MATCH_END")
+        message = match_end_message(match)
+        self.companion.handle_message(message)
+        self.music.handle_message(message)
 
     def blank_field_screens(self) -> bool:
         """Send the blank commands now (the "Blank now" buttons; blocks, so not on the asyncio loop)"""
@@ -1616,8 +1632,9 @@ class MatchBoxCore:
         if task is not None and not task.done():
             _ = task.cancel()
 
-        # No end-of-match blank once stopped
+        # No end-of-match blank or MATCH_END once stopped
         self.match_end_blanker.cancel()
+        _ = self.match_end_timer.cancel()
 
         # Close FTC WebSocket
         if self.ftc_websocket and not self.ftc_websocket.closed:
@@ -2247,8 +2264,9 @@ class MatchBoxGUI:
         ttk.Label(companion_frame,
                   text="\n".join([
                       "One per line: SCORING_SYSTEM_MESSAGE = page/row/column (several buttons: comma separated).",
-                      "Known signals: SHOW_PREVIEW, SHOW_MATCH, START_MATCH. Other message types the scoring",
-                      "system sends are written to the log once so you can map them too. Needs Companion 3.0+.",
+                      "Known signals: SHOW_PREVIEW, SHOW_MATCH, START_MATCH, and MATCH_END (MatchBox's, when the match",
+                      "timer runs out). Other message types the scoring system sends are written to the log once so you",
+                      "can map them too. Needs Companion 3.0+.",
                   ]),
                   foreground="gray").grid(row=6, column=0, columnspan=4, sticky=tk.W, pady=5)
 
@@ -2311,7 +2329,8 @@ class MatchBoxGUI:
         ttk.Label(music_frame,
                   text="\n".join([
                       "Actions: play <playlist>, stop, pause, resume, next, volume <0-100>. Messages: SHOW_PREVIEW, SHOW_MATCH,",
-                      "START_MATCH, MATCH_LOAD, MATCH_START, MATCH_ABORT, MATCH_POST (web admin: Scoring Events tab lists all).",
+                      "START_MATCH, MATCH_LOAD, MATCH_START, MATCH_ABORT, MATCH_POST (web admin: Scoring Events tab lists all),",
+                      "and MATCH_END (MatchBox's own, when the match timer runs out; not after an abort).",
                       f"Companion buttons (Generic HTTP): http://{self.config.mdns_name}:{self.config.web_port}/music/api/play?playlist=Lunch,",
                       "/music/api/stop, /pause, /resume, /toggle, /next, /volume?value=60 (add &pin=... with a PIN).",
                   ]),

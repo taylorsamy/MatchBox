@@ -44,6 +44,7 @@ blue-sign one for blue teams, else the team's single photo (``<team>.png``).
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from collections import OrderedDict, deque
@@ -479,3 +480,71 @@ def overlay_payload(screen: Screen | None, photo_url: Callable[[str, str], str |
                      "ts": screen.ts, "received": screen.received},
         )
     return payload
+
+
+MATCH_END = "MATCH_END"  # MatchBox's own message when a match's timer runs out (``MatchEndTimer``)
+
+
+def match_end_message(live: LiveMatch) -> dict[str, object]:
+    """The ``MATCH_END`` message, shaped like a display command so Companion and music rules take it as
+    one (``type``, ``field``, ``params.matchName/shortName/number/field``)."""
+    return {
+        "type": MATCH_END,
+        "field": live.field,
+        "params": {"matchName": live.match_name, "shortName": live.short_name,
+                   "number": live.number, "field": live.field},
+    }
+
+
+class MatchEndTimer:
+    """Calls ``on_end(match)`` when a running match's timer runs out: ``started_at`` plus
+    ``duration()`` seconds, on MatchBox's clock (the overlay's timer).
+
+    ``on_screen()`` takes what ``LineupStore.update()`` returns and must be called on the asyncio
+    loop (``on_end`` runs there too).  A start schedules the end, a resync moves it, an abort
+    cancels it (no end for an aborted match), and a restart schedules it again.  One timer per
+    field, so matches on two fields can overlap; a match ends only once, so a clock resync after its
+    end doesn't repeat it."""
+
+    def __init__(self, duration: Callable[[], float], on_end: Callable[[LiveMatch], None]) -> None:
+        self._duration: Callable[[], float] = duration
+        self._on_end: Callable[[LiveMatch], None] = on_end
+        self._handles: dict[int, asyncio.TimerHandle] = {}
+        self._ended: dict[int, tuple[str, float]] = {}  # field -> the match (key, shown_at) that ended there
+
+    def on_screen(self, screen: Screen | None) -> float | None:
+        """Follow a screen change; returns the seconds until the end when it (re)schedules one."""
+        if not isinstance(screen, LiveMatch):
+            return None
+        field, ident = screen.field, (screen.key, screen.shown_at)
+        if screen.aborted_at is not None:
+            _ = self.cancel(field)
+            return None
+        if screen.started_at is None:
+            return None  # on screen, not started yet
+        if screen.resync:
+            if self._ended.get(field) == ident:
+                return None  # already over: a late clock correction doesn't end it again
+        else:
+            _ = self._ended.pop(field, None)  # a (re)start
+        _ = self.cancel(field)
+        delay = max(0.0, screen.started_at + self._duration() - time.time())
+        loop = asyncio.get_running_loop()
+        self._handles[field] = loop.call_at(loop.time() + delay, self._fire, screen)
+        return delay
+
+    def _fire(self, screen: LiveMatch) -> None:
+        _ = self._handles.pop(screen.field, None)
+        self._ended[screen.field] = (screen.key, screen.shown_at)
+        self._on_end(screen)
+
+    def cancel(self, field: int | None = None) -> bool:
+        """Cancel the pending end on ``field`` (every field if None); True if one was pending."""
+        fields = list(self._handles) if field is None else [field]
+        cancelled = False
+        for f in fields:
+            handle = self._handles.pop(f, None)
+            if handle is not None:
+                handle.cancel()
+                cancelled = True
+        return cancelled

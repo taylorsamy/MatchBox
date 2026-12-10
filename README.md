@@ -100,11 +100,15 @@ MatchBox can react to the scoring system's signals by pressing Companion buttons
    SHOW_PREVIEW = 1/0/0
    SHOW_MATCH = 1/0/1
    START_MATCH = 1/0/2, 1/0/3   # several buttons are fine
+   MATCH_END = 1/0/4
    ```
-   `SHOW_PREVIEW`, `SHOW_MATCH` and `START_MATCH` are the signals MatchBox already uses. Any other message type the scoring system sends is written to the log once (`Companion: scoring system sent 'XYZ'`), and can be mapped the same way.
+   `SHOW_PREVIEW`, `SHOW_MATCH` and `START_MATCH` are the signals MatchBox already uses. `MATCH_END` is MatchBox's own: see [Match end](#match-end). Any other message type the scoring system sends is written to the log once (`Companion: scoring system sent 'XYZ'`), and can be mapped the same way.
 4. Optionally create the custom variables `matchbox_event`, `matchbox_field` and `matchbox_match` in Companion (Variables → Custom Variables). MatchBox updates them before pressing any buttons, so button text and triggers can show e.g. `$(custom:matchbox_match)`.
 
 Companion calls never delay scene switching or clipping: if Companion is unreachable MatchBox just logs a warning (at most every 30 seconds) and carries on. If you run `matchbox-cli.py` on the same computer as Companion, change `--web-port` (the CLI also defaults to 8000).
+
+### Match end
+The scoring system doesn't say when a match's time is up, so MatchBox sends its own `MATCH_END` when the match timer (the one the match overlay shows) runs out: **Match duration** seconds after the match start (`match_duration_seconds`, 158 by default). Map it like any scoring system message, in the Companion mappings (`MATCH_END = 1/0/4`) and the music rules (`MATCH_END = play Between matches`). It follows the timer: when MatchBox corrects the timer to the scoring system's clock, the end moves with it. An aborted match (`MATCH_ABORT`) never gets a `MATCH_END`; map `MATCH_ABORT` for that. A restarted match gets one when its new timer runs out. Each field has its own, and it sets the `matchbox_event`, `matchbox_field` and `matchbox_match` Companion variables like the other signals.
 
 ### Music
 1. In the **Music** tab (desktop app or web admin), tick **Play music from MatchBox** and list the playlists, one per line: `Name = folder` (**Add folder…** fills a line in). Every audio file in the folder and its subfolders is in the playlist (MP3, M4A, FLAC, WAV, OGG).
@@ -112,9 +116,9 @@ Companion calls never delay scene switching or clipping: if Companion is unreach
    ```
    SHOW_PREVIEW = play Walk-in
    MATCH_START = stop
-   MATCH_POST = play Between matches
+   MATCH_END = play Between matches
    ```
-   Actions are `play <playlist>`, `stop`, `pause`, `resume`, `next` and `volume <0-100>`. Messages from both scoring system streams work (`SHOW_PREVIEW`, `SHOW_MATCH`, `START_MATCH`, `MATCH_LOAD`, `MATCH_START`, `MATCH_ABORT`, `MATCH_COMMIT`, `MATCH_POST`...; the web admin's Scoring Events tab shows them all). Playing the playlist that is already playing does nothing, so repeated messages never restart it.
+   Actions are `play <playlist>`, `stop`, `pause`, `resume`, `next` and `volume <0-100>`. Messages from both scoring system streams work (`SHOW_PREVIEW`, `SHOW_MATCH`, `START_MATCH`, `MATCH_LOAD`, `MATCH_START`, `MATCH_ABORT`, `MATCH_COMMIT`, `MATCH_POST`...; the web admin's Scoring Events tab shows them all), and MatchBox's own `MATCH_END` (see [Match end](#match-end)). Playing the playlist that is already playing does nothing, so repeated messages never restart it.
 3. Switch by hand from the Music tab: pick a playlist and **Play**, or click its button in the web admin. **Pause**, **Next track**, **Stop** and the volume slider are there too.
 4. From Companion, add buttons using the **Generic HTTP Requests** module (GET or POST): `http://ftcvideo.local/music/api/play?playlist=Lunch`, `/music/api/stop`, `/pause`, `/resume`, `/toggle`, `/next`, `/volume?value=60` (or `value=+5`/`-5`) and `/status`. These are open to the local network; set a **Control PIN** to require `&pin=...`. With Companion's custom variables on, MatchBox also sets `matchbox_music` to the playlist playing (or `Stopped`).
 
