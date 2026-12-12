@@ -216,6 +216,9 @@ class MatchBoxCore:
         self.config: MatchBoxConfig = config
         self._lock: threading.RLock = threading.RLock()
         self._status_callbacks: list[Callable[[dict[str, object]], None]] = []
+        # Settings changes, so the GUI and the web admin can follow each other (see config_changed())
+        self._config_callbacks: list[Callable[[str], None]] = []
+        self.config_version: int = 0
 
         # Initialize connection objects
         self.obs_ws: obswebsocket.obsws | None = None
@@ -250,8 +253,8 @@ class MatchBoxCore:
         self.tunnel_client: WSTunnelClient | None = None
 
         # Create output directory with event code subfolder
-        self.clips_dir: Path = Path(self.config.output_dir).absolute() / self.config.event_code
         self.clips_dir.mkdir(exist_ok=True, parents=True)
+        self._served_clips_dir: Path = self.clips_dir
 
         # Bitfocus Companion integration (reacts to scoring system messages)
         self.companion: CompanionClient = CompanionClient(self.config)
@@ -279,6 +282,42 @@ class MatchBoxCore:
         self.match_end_timer: MatchEndTimer = MatchEndTimer(
             lambda: float(self.config.match_duration_seconds), self._on_match_end)
         self._match_stream_task: asyncio.Task[None] | None = None
+
+    @property
+    def clips_dir(self) -> Path:
+        """The current event's clips folder, ``<output_dir>/<event_code>``.
+
+        Always worked out from the settings, so the clips pages, the clip file server and the
+        clipper follow an event code change made in either UI."""
+        return Path(self.config.output_dir).absolute() / self.config.event_code
+
+    def register_config_callback(self, callback: Callable[[str], None]) -> None:
+        """Register a callback for settings changes; it gets the source (``'gui'``, ``'web'``...)"""
+        self._config_callbacks.append(callback)
+
+    def config_changed(self, source: str) -> None:
+        """The settings changed (from the GUI or the web admin): tell the other side.
+
+        Bumps ``config_version`` (in the status, so the web admin reloads its settings form),
+        moves the clips page to the event's folder if the event code or output folder changed,
+        and calls the config callbacks (the GUI reloads its fields when the web changed them)."""
+        with self._lock:
+            self.config_version += 1
+        clips_dir = self.clips_dir
+        if clips_dir != self._served_clips_dir:
+            self._served_clips_dir = clips_dir
+            try:
+                clips_dir.mkdir(exist_ok=True, parents=True)
+                self.create_initial_web_interface()
+                logger.info(f"Clips folder is now {clips_dir}")
+            except Exception as e:
+                logger.error(f"Error setting up clips folder {clips_dir}: {e}")
+        for cb in list(self._config_callbacks):
+            try:
+                cb(source)
+            except Exception:
+                pass
+        self.notify_status_change()
 
     def register_status_callback(self, callback: Callable[[dict[str, object]], None]) -> None:
         """Register a callback to be notified of status changes"""
@@ -318,6 +357,7 @@ class MatchBoxCore:
             'clips_count': clips_count,
             'recording_info': recording_info,
             'event_code': self.config.event_code,
+            'config_version': self.config_version,
             'sync_running': self.sync_running,
             'tunnel_connected': self.tunnel_client is not None and self.tunnel_client.is_connected(),
             'music': self.music.status(),
@@ -342,12 +382,13 @@ class MatchBoxCore:
         d['admin_password_set'] = auth.admin_password_set(self.config)
         return d
 
-    def update_config(self, data: dict[str, object]) -> None:
-        """Update config from a dict (only known fields).
+    def update_config(self, data: dict[str, object], source: str = 'web') -> None:
+        """Update config from a dict (only known fields), then ``config_changed(source)``.
 
         ``admin_password`` sets a new admin password (stored hashed), ``admin_password_clear``
         removes it; the stored hash and cookie secret can't be set directly."""
         with self._lock:
+            before = dict(cast(dict[str, object], vars(self.config)))
             for key, value in data.items():
                 if key in auth.SECRET_FIELDS:
                     continue
@@ -363,6 +404,9 @@ class MatchBoxCore:
                     self.config.field_scene_mapping = {int(k): str(v) for k, v in cast(dict[str, str], value).items()}
                 elif hasattr(self.config, key):
                     setattr(self.config, key, value)
+            changed = cast(dict[str, object], vars(self.config)) != before
+        if changed:
+            self.config_changed(source)
 
     def connect_to_obs(self) -> bool:
         """Connect to OBS WebSocket server"""
@@ -699,7 +743,7 @@ class MatchBoxCore:
                     logger.info(f"Admin UI at http://localhost:{self.config.web_port}/admin")
 
                     # Create handler class with API and admin UI support
-                    HandlerClass = make_admin_handler(clips_dir_str, self)
+                    HandlerClass = make_admin_handler(self)
                     # Use ThreadingHTTPServer for better performance and bind to all interfaces
                     self.web_server = ThreadingHTTPServer(('0.0.0.0', self.config.web_port), HandlerClass)
                     # Prevent the server from hanging on to connections
@@ -1796,6 +1840,7 @@ class MatchBoxGUI:
         self.matchbox = MatchBoxCore(self.config)
         self.matchbox.ensure_web_server()
         self.matchbox.register_status_callback(self._on_core_status_change)
+        self.matchbox.register_config_callback(self._on_core_config_change)
         self._tick_music()
         logger.info(f"Admin UI available at http://localhost:{self.config.web_port}/admin")
 
@@ -2580,8 +2625,15 @@ class MatchBoxGUI:
         _ = self.stop_tunnel_button.config(state=tk.DISABLED)
         _ = self.tunnel_status_var.set("Tunnel: Disconnected")
 
-    def load_gui_to_config(self):
-        """Set configuration from GUI"""
+    def load_gui_to_config(self) -> None:
+        """Set configuration from GUI, and tell the web admin if anything changed"""
+        before = dict(cast(dict[str, object], vars(self.config)))
+        self._read_gui_fields()
+        if self.matchbox is not None and cast(dict[str, object], vars(self.config)) != before:
+            self.matchbox.config_changed('gui')
+
+    def _read_gui_fields(self) -> None:
+        """Copy every settings field of the GUI into self.config"""
         self.config.event_code = self.event_code_var.get()
         self.config.scoring_enabled = self.scoring_enabled_var.get()
         self.config.obs_enabled = self.obs_enabled_var.get()
@@ -2764,10 +2816,9 @@ class MatchBoxGUI:
             _ = messagebox.showerror("Error", "Event code is required")
             return
 
-        # Update existing core's config and reset clips dir
+        # The core shares self.config; make sure the event's clips folder exists
         assert self.matchbox is not None
         self.matchbox.config = self.config
-        self.matchbox.clips_dir = Path(self.config.output_dir).absolute() / self.config.event_code
         self.matchbox.clips_dir.mkdir(exist_ok=True, parents=True)
 
         # Create new event loop
@@ -2818,6 +2869,15 @@ class MatchBoxGUI:
         _ = self.configure_obs_button.config(state=tk.NORMAL)
         _ = self.status_var.set("Status: Not Running 🔴")
         logger.info("MatchBox stopped")
+
+    def _on_core_config_change(self, source: str) -> None:
+        """Settings changed (any thread): show changes made elsewhere (the web admin) in the fields"""
+        if source == 'gui':
+            return
+        try:
+            _ = self.root.after_idle(self.load_config_to_gui, self.config)
+        except Exception:
+            pass  # GUI might be destroyed
 
     def _on_core_status_change(self, status: dict[str, object]) -> None:
         """Called from any thread when core status changes - schedule GUI update"""
