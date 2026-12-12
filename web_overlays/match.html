@@ -15,7 +15,7 @@
     During the match (SHOW_MATCH) the lineup and background clear away, so a camera source
     underneath shows through, and the teams line up along the bottom: red robots bottom-left,
     blue bottom-right, and in the middle the match timer and the current period. The timer runs
-    from the match start (MATCH_START): 0:30 Autonomous, 0:07 Transition, then 2:00 TeleOp, whose
+    from the match start (MATCH_START): 0:30 Autonomous, 0:08 Transition, then 2:00 TeleOp, whose
     last minute is "Flowers"; MATCH_ABORT stops it.
 
     When the match's scores are posted (MATCH_POST), it shows the result: the winning alliance's
@@ -33,7 +33,7 @@
                           background stays, with red robots down the left, blue down the right
                           and a large timer in the middle
       matchBackground=1   keep the background behind the bottom bar during the match
-      auto=30 transition=7 teleop=120 endgameAt=60
+      auto=30 transition=8 teleop=120 endgameAt=60
                           period lengths in seconds; endgameAt: when, in TeleOp's countdown, the
                           last part starts
       autoLabel=Autonomous transitionLabel=Transition teleopLabel=TeleOp endgameLabel=Flowers
@@ -561,7 +561,7 @@
     // the last part of the match starts (this season: flowers can be scored)
     const num = (k, d) => { const v = parseFloat(get(k, '')); return isFinite(v) && v >= 0 ? v : d; };
     const showTimer = get('timer', '1') !== '0';
-    const DUR = { auto: num('auto', 30), transition: num('transition', 7), teleop: num('teleop', 120) };
+    const DUR = { auto: num('auto', 30), transition: num('transition', 8), teleop: num('teleop', 120) };
     const ENDGAME_AT = Math.min(num('endgameAt', 60), DUR.teleop);
     const TOTAL = DUR.auto + DUR.transition + DUR.teleop;
     const PHASE_LABELS = {
