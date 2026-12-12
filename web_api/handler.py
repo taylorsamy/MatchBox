@@ -227,6 +227,10 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                 self.send_json(self._music_payload())
                 return
 
+            if path == '/api/rule-options':
+                self.send_json(self._rule_options_payload())
+                return
+
             if path == '/api/scoring-events':
                 # Scoring Events debug page: every scoring system message after ?after=<seq>
                 query = parse_qs(parsed.query)
@@ -470,6 +474,20 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
         def do_PUT(self) -> None:
             # Treat PUT same as POST for API
             self.do_POST()
+
+        # ---- Rule editors (Companion mappings, music rules)
+
+        def _rule_options_payload(self) -> dict[str, object]:
+            """What the rule editors' dropdowns offer: the events, and the actions for each kind of rule."""
+            from companion import BUTTON_ACTIONS
+            from music import ACTION_OPTIONS
+            from scoring_events import rule_event_options
+            return {
+                'events': rule_event_options(self._core.scoring_events.seen_types()),
+                'companion_actions': [{'name': name, 'label': label} for name, label in BUTTON_ACTIONS],
+                'music_actions': [{'name': name, 'label': label, 'argument': argument}
+                                  for name, (label, argument) in ACTION_OPTIONS.items()],
+            }
 
         # ---- Music
 

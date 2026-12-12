@@ -54,6 +54,15 @@ logger = logging.getLogger("matchbox")
 
 AUDIO_EXTENSIONS: frozenset[str] = frozenset({".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus", ".wma"})
 ACTIONS: tuple[str, ...] = ("play", "stop", "pause", "resume", "next", "volume")
+# For the rule editors: action -> (description, what its argument is: "playlist", "volume" or "")
+ACTION_OPTIONS: dict[str, tuple[str, str]] = {
+    "play": ("Play playlist", "playlist"),
+    "stop": ("Stop", ""),
+    "pause": ("Pause", ""),
+    "resume": ("Resume", ""),
+    "next": ("Next track", ""),
+    "volume": ("Set volume", "volume"),
+}
 
 SAMPLE_RATE = 48000
 CHANNELS = 2

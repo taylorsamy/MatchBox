@@ -14,6 +14,7 @@ Mappings are a small text format, one per line (``#`` starts a comment)::
 
     START_MATCH = 1/0/0          # press page 1, row 0, column 0
     SHOW_PREVIEW = 1/0/1, 1/0/2  # several buttons are fine
+    MATCH_END = down 1/0/3       # other button actions: down, up, rotate-left, rotate-right
 
 The left side is the ``type`` of the scoring-system message.  Any type can be mapped;
 MatchBox logs each new message type it sees so you can discover their names.  ``MATCH_END``
@@ -49,8 +50,21 @@ REQUEST_TIMEOUT_SECONDS = 2.0
 FAILURE_LOG_INTERVAL_SECONDS = 30.0
 MAX_QUEUE = 200
 
+# What can be done to a button, as Companion's HTTP API names it (``/api/location/<p>/<r>/<c>/<action>``),
+# with a description for the settings editors.  ``press`` is the default (a location on its own).
+BUTTON_ACTIONS: tuple[tuple[str, str], ...] = (
+    ("press", "Press button"),
+    ("down", "Hold button down"),
+    ("up", "Release button"),
+    ("rotate-left", "Rotate left"),
+    ("rotate-right", "Rotate right"),
+)
+_ACTION_NAMES: frozenset[str] = frozenset(name for name, _ in BUTTON_ACTIONS)
+_ACTION_DONE: dict[str, str] = {"press": "pressed", "down": "held down", "up": "released",
+                                "rotate-left": "rotated left", "rotate-right": "rotated right"}
+
 _LINE_RE = re.compile(r"^([A-Za-z0-9_]+)\s*=\s*(.+)$")
-_LOCATION_RE = re.compile(r"^(\d{1,3})\s*/\s*(\d{1,3})\s*/\s*(\d{1,3})$")
+_LOCATION_RE = re.compile(r"^(?:([a-z-]+)\s+)?(\d{1,3})\s*/\s*(\d{1,3})\s*/\s*(\d{1,3})$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -60,10 +74,15 @@ class ButtonLocation:
     page: int
     row: int
     column: int
+    action: str = "press"  # one of BUTTON_ACTIONS
 
     @override
     def __str__(self) -> str:
         return f"{self.page}/{self.row}/{self.column}"
+
+    def to_text(self) -> str:
+        """As written in the mappings: ``1/0/0``, or ``down 1/0/0`` for actions other than press."""
+        return str(self) if self.action == "press" else f"{self.action} {self}"
 
 
 Mappings = dict[str, list[ButtonLocation]]
@@ -85,10 +104,14 @@ def parse_mappings(text: str) -> tuple[Mappings, list[str]]:
         locations: list[ButtonLocation] = []
         for part in match.group(2).split(","):
             loc = _LOCATION_RE.match(part.strip())
-            if not loc or int(loc.group(1)) < 1:
+            if not loc or int(loc.group(2)) < 1:
                 errors.append(f"Line {number}: '{part.strip()}' is not a valid button location (use page/row/column, e.g. 1/0/0; pages start at 1)")
                 continue
-            locations.append(ButtonLocation(int(loc.group(1)), int(loc.group(2)), int(loc.group(3))))
+            action = (loc.group(1) or "press").lower()
+            if action not in _ACTION_NAMES:
+                errors.append(f"Line {number}: '{loc.group(1)}' is not a button action (use {', '.join(sorted(_ACTION_NAMES))})")
+                continue
+            locations.append(ButtonLocation(int(loc.group(2)), int(loc.group(3)), int(loc.group(4)), action))
         if locations:
             mappings.setdefault(event, []).extend(locations)
     return mappings, errors
@@ -201,9 +224,9 @@ class CompanionClient:
 
         for loc in locations:
             self._enqueue(_Request(
-                path=f"/api/location/{loc.page}/{loc.row}/{loc.column}/press",
+                path=f"/api/location/{loc.page}/{loc.row}/{loc.column}/{loc.action}",
                 query="",
-                description=f"{event} -> pressed button {loc}",
+                description=f"{event} -> {_ACTION_DONE.get(loc.action, loc.action)} button {loc}",
             ))
 
     def _enqueue_variable(self, name: str, value: str) -> None:

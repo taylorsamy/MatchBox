@@ -99,6 +99,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('btn-blank-now').addEventListener('click', () => blankAction('blank', 'Sent.'));
     initScoringEvents();
     initMusic();
+    initRuleEditors();
 
     // Open a tab from the address, e.g. /admin/#scoring
     const hashTab = location.hash.slice(1);
@@ -308,6 +309,7 @@ function populateConfigForm(cfg) {
     setVal('cfg-music-pin', cfg.music_pin);
     setVal('cfg-music-playlists', cfg.music_playlists);
     setVal('cfg-music-rules', cfg.music_rules);
+    if (typeof loadRuleEditors === 'function') loadRuleEditors();
     if (typeof cfg.music_volume === 'number') showMusicVolume(cfg.music_volume);
     updateMusicUrls();
 

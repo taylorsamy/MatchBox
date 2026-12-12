@@ -39,6 +39,29 @@ MAX_PATHS = 200  # per event type, so a huge or odd message can't bloat the summ
 RECONNECT_MAX_SECONDS = 30.0
 HEALTHY_SECONDS = 10.0  # a connection that lasted this long was working (reset the backoff)
 
+# Messages offered in the rule editors (Companion mappings, music rules), in match order, with a
+# description.  Any other type can still be typed in, and the editors also offer every type seen
+# on either stream (``ScoringEventLog.seen_types()``).
+RULE_EVENTS: tuple[tuple[str, str], ...] = (
+    ("SHOW_PREVIEW", "Match preview shown on the audience display"),
+    ("MATCH_LOAD", "Match loaded on the field"),
+    ("SHOW_MATCH", "Match screen shown on the audience display"),
+    ("START_MATCH", "Match started (audience display)"),
+    ("MATCH_START", "Match started (match events)"),
+    ("MATCH_ABORT", "Match aborted"),
+    ("MATCH_END", "Match timer ran out (MatchBox)"),
+    ("MATCH_COMMIT", "Scores committed"),
+    ("MATCH_POST", "Results posted"),
+)
+
+
+def rule_event_options(seen: list[str]) -> list[dict[str, str]]:
+    """The events for the rule editors: ``RULE_EVENTS``, then other message types seen so far."""
+    known = {name for name, _ in RULE_EVENTS}
+    options = [{"name": name, "label": label} for name, label in RULE_EVENTS]
+    options += [{"name": name, "label": "Seen from the scoring system"} for name in seen if name not in known]
+    return options
+
 
 def display_stream_url(host: str, port: int, code: str) -> str:
     return f"ws://{host}:{port}/stream/display/command/?code={code}"
@@ -202,6 +225,12 @@ class ScoringEventLog:
             "summary": summary,
             "file": str(path.absolute()) if path else "",
         }
+
+    def seen_types(self) -> list[str]:
+        """Message types received so far on either stream (the rule editors offer them), sorted."""
+        with self._lock:
+            kinds = {s.type for s in self._summary.values()}
+        return sorted(k for k in kinds if k.replace("_", "").isalnum() and k == k.upper())
 
     def clear(self) -> None:
         """Forget the events and the summary (the file is kept)."""

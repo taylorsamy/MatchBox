@@ -505,3 +505,32 @@ table.scoring-summary { border-collapse: collapse; width: 100%; font-size: 13px;
 .music-problems { margin: 8px 0 0 18px; color: var(--yellow); font-size: 13px; }
 .music-urls { margin: 6px 0 8px 18px; font-size: 13px; color: var(--text-muted); line-height: 1.8; }
 .music-urls code, .music-url { color: var(--text); font-family: monospace; }
+
+/* Rule editors (Companion mappings, music rules) */
+.rule-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; }
+.rule-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rule-row select, .rule-row input {
+    padding: 6px 8px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text);
+    font-size: 14px;
+}
+.rule-row .rule-event { width: 430px; max-width: 100%; }
+.rule-row .rule-event-other { width: 170px; font-family: monospace; text-transform: uppercase; }
+.rule-row .rule-event-other.invalid { border-color: var(--red); }
+.rule-row .rule-action { min-width: 150px; }
+.rule-row .rule-num { font-size: 13px; color: var(--text-muted); }
+.rule-row .rule-num input { width: 64px; }
+.rule-row .rule-argument { min-width: 190px; display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); }
+.rule-row .rule-argument select { min-width: 170px; }
+.rule-row .rule-argument input { width: 70px; }
+.rule-arrow { color: var(--text-muted); }
+.rule-remove { padding: 5px 9px; }
+.rule-empty { color: var(--text-muted); font-size: 14px; padding: 4px 0; }
+.rule-note { color: var(--yellow); font-size: 13px; margin: 4px 0 8px; }
+.rule-buttons { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.btn-link { background: none; color: var(--accent); border: none; }
+.btn-link:hover { text-decoration: underline; }
+.rule-editor + textarea { margin-bottom: 8px; }
