@@ -15,7 +15,9 @@ Mappings are a small text format, one per line (``#`` starts a comment)::
     START_MATCH = 1/0/0          # press page 1, row 0, column 0
     SHOW_PREVIEW = 1/0/1, 1/0/2  # several buttons are fine
 
-The left side is the ``type`` of the scoring-system message.  Any type can be mapped;
+The left side is the message type from either scoring-system stream: the display command
+stream's ``type`` (``SHOW_PREVIEW``, ``START_MATCH``, ...) or the match event stream's
+``updateType`` (``MATCH_START``, ``MATCH_ABORT``, ``MATCH_POST``, ...).  Any type can be mapped;
 MatchBox logs each new message type it sees so you can discover their names.  ``MATCH_END``
 is MatchBox's own, sent when the match timer runs out (``match_lineup.MatchEndTimer``).
 """
@@ -31,7 +33,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING, cast, override
 
 if TYPE_CHECKING:
     from matchbox import MatchBoxConfig
@@ -130,8 +132,8 @@ class CompanionClient:
 
     # ---- public API
 
-    def handle_message(self, message: dict[str, object]) -> None:
-        """Called with every parsed scoring-system message.  Never raises, never blocks."""
+    def handle_message(self, message: object) -> None:
+        """Called with every parsed message from both scoring-system streams.  Never raises, never blocks."""
         try:
             self._handle_message(message)
         except Exception as e:
@@ -170,10 +172,14 @@ class CompanionClient:
                 logger.warning(f"Companion mapping: {error}")
         return self._parsed
 
-    def _handle_message(self, message: dict[str, object]) -> None:
-        if not self._config.companion_enabled:
+    def _handle_message(self, raw: object) -> None:
+        if not self._config.companion_enabled or not isinstance(raw, dict):
             return
-        raw_type = message.get("type")
+        message = cast(dict[str, object], raw)
+        if message.get("init") is True:
+            return  # a replay of an old message on (re)connect, not something happening now
+        # Display commands carry ``type``/``params``; match events ``updateType``/``payload``.
+        raw_type = message.get("type") or message.get("updateType")
         if not isinstance(raw_type, str) or not raw_type:
             return
         event = raw_type.upper()
@@ -186,7 +192,7 @@ class CompanionClient:
                 logger.info(f"Companion: scoring system sent '{event}' (add '{event} = page/row/column' to react to it)")
             return
 
-        params_obj = message.get("params")
+        params_obj = message.get("params") if "params" in message else message.get("payload")
         params: dict[str, object] = params_obj if isinstance(params_obj, dict) else {}  # pyright: ignore[reportUnknownVariableType]
 
         # Variables first, so a pressed button's actions already see the new values.
