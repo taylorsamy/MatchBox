@@ -126,7 +126,7 @@
       padding: 1.2vh 3vh 1.2vh 1.6vh;
       animation: dropIn 0.6s cubic-bezier(.2,.9,.3,1.2) both;
     }
-    .title-panel .emblem { width: 9vh; height: 9vh; flex: 0 0 auto; }
+    .title-panel .emblem { width: 9vh; height: 9vh; flex: 0 0 auto; object-fit: contain; }
     .title-panel .logo { height: 9vh; max-width: 26vh; object-fit: contain; flex: 0 0 auto; }
     .title-text { flex: 1 1 auto; text-align: center; min-width: 0; }
     .title-main {
@@ -404,15 +404,6 @@
         <circle cx="49" cy="35" r="2.6" fill="#14110c"/>
         <path d="M12 38 L5 40 L12 42" fill="#14110c"/>
       </symbol>
-      <!-- Honeycomb cluster, after the season logo's (two-tone hexes) -->
-      <symbol id="i-comb" viewBox="0 0 100 100">
-        <g stroke="#14110c" stroke-width="5" stroke-linejoin="round">
-          <path d="M50 4 L66 13 L66 31 L50 40 L34 31 L34 13 Z" fill="#f2e505"/>
-          <path d="M31 33 L47 42 L47 60 L31 69 L15 60 L15 42 Z" fill="#ece89c"/>
-          <path d="M69 33 L85 42 L85 60 L69 69 L53 60 L53 42 Z" fill="#b99d1b"/>
-          <path d="M50 64 L66 73 L66 91 L50 100 L34 91 L34 73 Z" fill="#f2e505" transform="translate(0,-4)"/>
-        </g>
-      </symbol>
       <!-- Hive (hexagon with a hole), flower, trophy -->
       <symbol id="i-hive" viewBox="0 0 40 40">
         <path d="M20 2 L36 11 L36 29 L20 38 L4 29 L4 11 Z" fill="#f2e505" stroke="#14110c" stroke-width="3" stroke-linejoin="round"/>
@@ -442,7 +433,7 @@
   <div id="lineup" class="screen">
     <div class="title-wrap">
       <div class="panel title-panel">
-        <svg class="emblem"><use href="#i-comb"/></svg>
+        <img class="emblem" src="assets/biobuzz-hive.png" alt="">
         <div class="title-text"><div class="title-main" id="lineup-title">Up Next</div><div class="title-sub" id="lineup-sub"></div></div>
         <img class="logo" alt="" hidden>
       </div>
@@ -472,7 +463,7 @@
   <div id="full" class="screen">
     <div class="alliance-panel red"><div class="alliance-head">Red Alliance</div><div class="alliance-body comb-dark" id="full-red"></div></div>
     <div id="full-mid">
-      <div class="panel title-panel"><svg class="emblem"><use href="#i-comb"/></svg><div class="title-text"><div class="title-main" id="full-match">Match</div></div><img class="logo" alt="" hidden></div>
+      <div class="panel title-panel"><img class="emblem" src="assets/biobuzz-hive.png" alt=""><div class="title-text"><div class="title-main" id="full-match">Match</div></div><img class="logo" alt="" hidden></div>
       <div id="full-timer" class="timer"><div class="comb-bg"></div><div class="phase">Ready</div><div class="clock">0:30</div><div class="progress"><div class="fill"></div></div></div>
       <div id="full-scores">
         <div class="full-side red"><div class="score"><div class="lbl">Red</div><div class="val" data-k="red.total">0</div></div><div class="details" id="full-red-details"></div></div>
@@ -486,7 +477,7 @@
   <div id="results" class="screen">
     <div class="title-wrap">
       <div class="panel title-panel">
-        <svg class="emblem"><use href="#i-comb"/></svg>
+        <img class="emblem" src="assets/biobuzz-hive.png" alt="">
         <div class="title-text"><div class="title-main" id="res-title">Results</div><div class="title-sub" id="res-sub"></div></div>
         <img class="logo" alt="" hidden>
       </div>
