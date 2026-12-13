@@ -316,10 +316,9 @@
 
     <div class="form-section">
         <h2>Signal to Button Mapping</h2>
-        <p class="form-hint" style="margin-left:0; margin-bottom:10px;">When the scoring system sends a message, do something to a Companion button (page/row/column, as in Companion; pages start at 1). Add a row per button.</p>
-        <div class="rule-editor" id="companion-rules"></div>
-        <textarea id="cfg-companion-mappings" rows="8" spellcheck="false" placeholder="START_MATCH = 1/0/0" hidden></textarea>
-        <p class="form-hint" style="margin-left:0;"><code>MATCH_END</code> is MatchBox's own, sent when the match timer runs out (not after an abort). The list also offers every other message type the scoring system has sent (the Scoring Events tab shows them all), and &ldquo;Other message&hellip;&rdquo; takes any type. As text: <code>MESSAGE = page/row/column</code>, or <code>MESSAGE = down page/row/column</code> for an action other than press.</p>
+        <textarea id="cfg-companion-mappings" rows="8" spellcheck="false" placeholder="START_MATCH = 1/0/0"></textarea>
+        <p class="form-hint" style="margin-left:0;">One mapping per line: <code>SCORING_SYSTEM_MESSAGE = page/row/column</code>. Separate several buttons with commas. Lines starting with # are ignored.
+            Known signals: <code>SHOW_PREVIEW</code>, <code>SHOW_MATCH</code>, <code>START_MATCH</code> (audience display), <code>MATCH_START</code>, <code>MATCH_ABORT</code>, <code>MATCH_POST</code> (match events), and <code>MATCH_END</code>, MatchBox's own when the match timer runs out (not after an abort). Any other message type the scoring system sends is written to the log once, so you can map it too.</p>
     </div>
 </div>
 

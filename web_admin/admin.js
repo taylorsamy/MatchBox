@@ -37,6 +37,10 @@ const API = {
 let wsStatus = null;
 let wsLogs = null;
 let currentStatus = {};
+// Settings sync: the status carries config_version, bumped whenever the settings change (here,
+// in another browser or in the desktop GUI). The form reloads then, unless it has unsaved edits.
+let configVersion = null;
+let configDirty = false;
 let autoScroll = true;
 
 // --- Tab switching ---
@@ -72,6 +76,11 @@ document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('.tab-btn').forEach(btn => {
         btn.addEventListener('click', () => switchTab(btn.dataset.tab));
     });
+
+    // Edits to the settings form: don't overwrite them when the settings change elsewhere
+    const markDirty = (e) => { if (e.target && e.target.id && e.target.id.startsWith('cfg-')) configDirty = true; };
+    document.addEventListener('input', markDirty);
+    document.addEventListener('change', markDirty);
 
     // Load initial data
     loadConfig();
@@ -178,6 +187,7 @@ function updateStatusUI(status) {
     setText('status-field', status.current_field != null ? 'Field ' + status.current_field : '--');
     setText('status-clips', status.clips_count != null ? status.clips_count : '--');
     setText('status-event', status.event_code || '--');
+    onConfigVersion(status.config_version);
     if (status.music) renderMusicStatus(status.music);
 
     // Start/Stop button states
@@ -225,7 +235,25 @@ async function loadConfig() {
     try {
         const cfg = await API.get('config');
         populateConfigForm(cfg);
+        configDirty = false;
     } catch(e) {}
+}
+
+// Send settings to MatchBox (which applies them and tells the GUI and other browsers)
+async function postConfig(cfg) {
+    const result = await API.post('config', cfg);
+    configDirty = false;  // what the form shows is now what MatchBox has
+    return result;
+}
+
+// The settings changed somewhere: show them, and the clips of the (maybe new) event
+function onConfigVersion(version) {
+    if (version == null || version === configVersion) return;
+    const first = configVersion === null;
+    configVersion = version;
+    if (first) return;  // the page's first status: loaded at start-up already
+    if (!configDirty) loadConfig();
+    loadClips();
 }
 
 async function loadClips() {
@@ -419,7 +447,7 @@ async function saveConfig() {
         const cfg = getConfigFromForm();
         const newAdminPassword = getVal('cfg-admin-password');
         if (newAdminPassword) cfg.admin_password = newAdminPassword;
-        await API.post('config', cfg);
+        await postConfig(cfg);
         const result = await API.post('save-config');
         if (newAdminPassword) await loadConfig();  // clears the field, shows "set"
         alert(result.ok ? 'Configuration saved!' + (newAdminPassword ? ' The new admin password is in use.' : '') : 'Error: ' + (result.error || 'Unknown'));
@@ -431,7 +459,7 @@ async function saveConfig() {
 async function removeAdminPassword() {
     if (!confirm('Remove the admin password? Other devices can then only log in with the Browser Password, if one is set.')) return;
     try {
-        await API.post('config', { admin_password_clear: true });
+        await postConfig({ admin_password_clear: true });
         await API.post('save-config');
         await loadConfig();
     } catch(e) {
@@ -442,7 +470,7 @@ async function removeAdminPassword() {
 async function configureObs() {
     try {
         const cfg = getConfigFromForm();
-        await API.post('config', cfg);
+        await postConfig(cfg);
         const result = await API.post('configure-obs');
         alert(result.ok ? 'OBS scenes configured!' : 'Failed to configure OBS scenes');
     } catch(e) {
@@ -490,7 +518,7 @@ async function stopSync() {
 async function startTunnel() {
     try {
         const cfg = getConfigFromForm();
-        await API.post('config', cfg);
+        await postConfig(cfg);
         const result = await API.post('tunnel/start');
         if (!result.ok) alert(result.error || 'Could not start tunnel');
     } catch(e) {
@@ -777,7 +805,7 @@ function renderPhotos(data) {
 
 async function blankAction(path, done) {
     try {
-        await API.post('config', getConfigFromForm());  // use the login shown
+        await postConfig(getConfigFromForm());  // use the login shown
         const result = await API.post(path);
         alert(result.ok ? done : 'Error: ' + (result.error || 'Unknown') + ' (see the Logs tab)');
     } catch(e) {
@@ -787,7 +815,7 @@ async function blankAction(path, done) {
 
 async function reprocessPhotos() {
     try {
-        await API.post('config', getConfigFromForm());  // use the size/model currently shown
+        await postConfig(getConfigFromForm());  // use the size/model currently shown
         const result = await API.post('photos/reprocess');
         alert(result.ok ? `Reprocessing ${result.count} photo(s)...` : 'Error: ' + (result.error || 'Unknown'));
         setTimeout(loadPhotos, 1500);
@@ -798,7 +826,7 @@ async function reprocessPhotos() {
 
 async function downloadPhotoModel() {
     try {
-        await API.post('config', getConfigFromForm());
+        await postConfig(getConfigFromForm());
         const result = await API.post('photos/download-model');
         alert(result.ok ? 'Downloading in the background. Progress is shown in the Logs tab.' : 'Error: ' + (result.error || 'Unknown'));
         // Check back a few times so the status line updates when the download finishes

@@ -81,24 +81,25 @@ def get_web_photos_dir() -> Path:
     return Path(__file__).parent.parent / 'web_photos'
 
 
-def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleHTTPRequestHandler]:
+def make_admin_handler(core: MatchBoxCore) -> type[SimpleHTTPRequestHandler]:
     """Create an HTTP handler class with REST API and admin UI support.
 
+    Clips are served from ``core.clips_dir``, which follows the current event code.
+
     Args:
-        clips_directory: Path to the clips directory for serving video files
         core: MatchBoxCore instance for API access
     """
 
     class AdminHandler(SimpleHTTPRequestHandler):
         _core: MatchBoxCore = core
-        _clips_dir: str = clips_directory
         _web_admin_dir: str = str(get_web_admin_dir())
         _web_photos_dir: str = str(get_web_photos_dir())
         _web_overlays_dir: str = str(get_web_overlays_dir())
         path: str
 
         def __init__(self, request: socket.socket, client_address: tuple[str, int], server: BaseServer) -> None:
-            super().__init__(request, client_address, server, directory=self._clips_dir)
+            # The current event's folder, looked up per request so an event code change takes effect
+            super().__init__(request, client_address, server, directory=str(self._core.clips_dir))
 
         @override
         def log_message(self, format: str, *args: object) -> None:
@@ -339,9 +340,7 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                     if not self._core.config.event_code:
                         self.send_json({'ok': False, 'error': 'Event code is required'}, 400)
                         return
-                    # Update clips dir in case config changed
-                    from pathlib import Path as _Path
-                    self._core.clips_dir = _Path(self._core.config.output_dir).absolute() / self._core.config.event_code
+                    # clips_dir follows the event code; make sure the folder exists
                     self._core.clips_dir.mkdir(exist_ok=True, parents=True)
                     # Start monitoring in a background thread
                     import asyncio
@@ -424,9 +423,8 @@ def make_admin_handler(clips_directory: str, core: MatchBoxCore) -> type[SimpleH
                 try:
                     data = self.read_body()
                     before = (self._core.config.tunnel_password, self._core.config.admin_password_hash)
-                    self._core.update_config(data)
+                    self._core.update_config(data, 'web')  # tells the GUI and other browsers (config_changed)
                     logger.info("Configuration updated via web API")
-                    self._core.notify_status_change()  # the status shows settings too (e.g. connections turned off)
                     headers: dict[str, str] = {}
                     if (self._core.config.tunnel_password, self._core.config.admin_password_hash) != before:
                         # A password changed, which signs everyone out: keep this browser signed in
