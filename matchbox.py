@@ -169,6 +169,7 @@ class MatchBoxConfig:
             "# SHOW_PREVIEW = 1/0/1",
             "# SHOW_MATCH = 1/0/2",
             "# MATCH_END = 1/0/3",
+            "# MATCH_POST = 1/0/4",
             "",
         ])
         # Robot photo settings (capture page is served at /photos/)
@@ -1009,8 +1010,10 @@ class MatchBoxCore:
             await self.stop_monitoring()
 
     def _on_match_event(self, data: object) -> None:
-        """A match event stream message: show, start, abort and posted results go to the match overlay"""
+        """A match event stream message: show, start, abort and posted results go to the match overlay;
+        every message goes to Companion and the music rules (MATCH_START, MATCH_POST, ...)"""
         self._on_overlay_screen(self.match_lineup.update(data))
+        self.companion.handle_message(data)
         self.music.handle_message(data)
 
     def _on_overlay_screen(self, screen: Screen | None) -> None:
@@ -2309,9 +2312,9 @@ class MatchBoxGUI:
         ttk.Label(companion_frame,
                   text="\n".join([
                       "One per line: SCORING_SYSTEM_MESSAGE = page/row/column (several buttons: comma separated).",
-                      "Known signals: SHOW_PREVIEW, SHOW_MATCH, START_MATCH, and MATCH_END (MatchBox's, when the match",
-                      "timer runs out). Other message types the scoring system sends are written to the log once so you",
-                      "can map them too. Needs Companion 3.0+.",
+                      "Known signals: SHOW_PREVIEW, SHOW_MATCH, START_MATCH (audience display), MATCH_START, MATCH_ABORT,",
+                      "MATCH_POST (match events), and MATCH_END (MatchBox's, when the match timer runs out). Other",
+                      "message types are written to the log once so you can map them too. Needs Companion 3.0+.",
                   ]),
                   foreground="gray").grid(row=6, column=0, columnspan=4, sticky=tk.W, pady=5)
 
