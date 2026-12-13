@@ -576,6 +576,9 @@ def make_admin_handler(core: MatchBoxCore) -> type[SimpleHTTPRequestHandler]:
             if path in ('/overlays/', '/overlays/match'):
                 self._send_redirect('match.html')  # relative, so it also works behind a relay prefix
                 return
+            if path == '/overlays/biobuzz':
+                self._send_redirect('biobuzz.html')
+                return
             if path == '/overlays/api/match':
                 # Latest match preview or result (?field=N: the latest on that field), with robot photo URLs
                 from match_lineup import overlay_payload
@@ -584,7 +587,9 @@ def make_admin_handler(core: MatchBoxCore) -> type[SimpleHTTPRequestHandler]:
                     field = int(query['field'][0]) if query.get('field', [''])[0] else None
                 except ValueError:
                     pass
-                self.send_json(overlay_payload(self._core.match_lineup.get(field), self._robot_photo_url))
+                store = self._core.match_lineup
+                screen = store.get(field)
+                self.send_json(overlay_payload(screen, self._robot_photo_url, store.scores(screen)))
                 return
             self.path = path[len('/overlays'):]
             self._serve_admin_static(self._web_overlays_dir)

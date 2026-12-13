@@ -1,0 +1,995 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>BioBuzz Match Overlay</title>
+  <!--
+    BioBuzz (2026-2027 season) match overlay for an OBS Browser Source (1920x1080), in the
+    season's black-and-honey look, with the scoring system's score details.
+
+    It follows the scoring system like match.html (same data, /overlays/api/match):
+      - Preview (SHOW_PREVIEW): the next match's alliances with their robot photos.
+      - Match (SHOW_MATCH, timer from MATCH_START): transparent, with a scoreboard along the bottom
+        (each alliance's robots, Leave / Park for each robot, hive tips, flowers owned, foul
+        points, the score, and the match timer in the middle). With fullscreen=1 the background
+        stays, the robots go down each side and the timer, scores and details fill the middle.
+      - Results (MATCH_POST): both alliances' robots, the scores, the winner, and the breakdown
+        the audience display shows (Leave & Park, Hive, Flower, Garden, Foul), plus ranking points
+        in qualification matches.
+    Scores and details come from FTC Live's SCORE_UPDATE / SHOW_RESULTS messages
+    (params.redScores / blueScores, a BiobuzzScoreDetail) and update in place as they arrive.
+
+    URL options (all optional):
+      field=1             only follow matches on this field (one overlay per field)
+      title=Up Next       the lineup's title
+      event=...           a line under the title, e.g. the event name
+      match=0             hide the match name
+      results=0           don't switch to the result screen
+      timer=0             don't switch to the match screen
+      fullscreen=1        full-screen match screen, for when there's no camera
+      matchBackground=1   keep the background behind the bottom scoreboard during the match
+      details=0           hide the score details (Leave / Park, hive tips, flowers) during the match
+      rp=0                hide the ranking points on the result screen
+      auto=30 transition=8 teleop=120 endgameAt=60
+                          period lengths in seconds; endgameAt: when, in TeleOp's countdown,
+                          the last part (flowers) starts
+      autoLabel=Autonomous transitionLabel=Transition teleopLabel=TeleOp endgameLabel=Flowers
+      readyLabel=Ready overLabel=Match Over abortedLabel=Match Aborted
+      logo=<url>          a logo in the title panels (e.g. the season logo, put in web_overlays/)
+      transparent=1       no background on the lineup and result screens
+      demo=lineup|auto|teleop|endgame|results|tie
+                          sample teams and scores, to try the look without the scoring system
+  -->
+  <style>
+    @font-face { font-family: 'Barlow Condensed'; font-weight: 600; font-display: swap; src: url('fonts/barlow-condensed-600.woff2') format('woff2'); }
+    @font-face { font-family: 'Barlow Condensed'; font-weight: 700; font-display: swap; src: url('fonts/barlow-condensed-700.woff2') format('woff2'); }
+    @font-face { font-family: 'Barlow Condensed'; font-weight: 900; font-display: swap; src: url('fonts/barlow-condensed-900.woff2') format('woff2'); }
+
+    :root {
+      /* The season logo's palette: black outlines, pale honey panels, bright yellow, gold */
+      --ink:    #14110c;
+      --ink-2:  #2a2316;
+      --honey:  #f2e505;
+      --amber:  #f5b800;
+      --pale:   #ece89c;
+      --cream:  #edd9b3;
+      --gold:   #b99d1b;
+      /* Alliance colours, kept strong so red and blue read at a glance */
+      --red:    #d8262f;
+      --red-d:  #7a1219;
+      --blue:   #1c64bd;
+      --blue-d: #0b2c5e;
+      --line:   0.5vh;   /* the logo's thick black outline */
+      --round:  1.8vh;
+    }
+
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+    html { background: transparent; }
+    html, body {
+      width: 100vw; height: 100vh; overflow: hidden;
+      font-family: 'Barlow Condensed', 'Arial Narrow', Arial, sans-serif;
+      color: var(--ink);
+    }
+    body { background: var(--pale); }
+    body.transparent, body.mode-match:not(.keep-bg) { background: transparent; }
+    body.transparent #bg, body.mode-match:not(.keep-bg) #bg { display: none; }
+    [hidden] { display: none !important; }
+
+    /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  BACKGROUND: honeycomb  ━━ */
+    #bg {
+      position: fixed; inset: 0; z-index: 0; overflow: hidden;
+      background:
+        radial-gradient(ellipse 70% 60% at 50% 45%, #f6f2b4 0%, transparent 70%),
+        linear-gradient(160deg, #efe9a0 0%, #e8dc86 55%, #dcc56b 100%);
+    }
+    #comb { position: absolute; inset: -5vh; background-size: 9.7vh 16.8vh; opacity: 0.5; }
+    #bg::after {  /* darker edges */
+      content: ''; position: absolute; inset: 0;
+      background: radial-gradient(ellipse 120% 120% at 50% 45%, transparent 55%, rgba(80,60,0,0.35) 100%);
+    }
+    body.win-red  #bg { background: linear-gradient(90deg, #e9b2a0 0%, #efe9a0 45%, #e8dc86 100%); }
+    body.win-blue #bg { background: linear-gradient(90deg, #e8dc86 0%, #efe9a0 55%, #a9c4dc 100%); }
+    .bee-fly {
+      position: absolute; width: 5vh; height: 5vh; opacity: 0.55;
+      animation: buzzPath 26s linear infinite;
+    }
+    .bee-fly svg { width: 100%; height: 100%; animation: wobble 0.5s ease-in-out infinite alternate; }
+    @keyframes buzzPath {
+      0%   { transform: translate(-10vw, 70vh) rotate(8deg); }
+      25%  { transform: translate(30vw, 60vh) rotate(-6deg); }
+      50%  { transform: translate(60vw, 75vh) rotate(10deg); }
+      75%  { transform: translate(90vw, 62vh) rotate(-4deg); }
+      100% { transform: translate(115vw, 70vh) rotate(6deg); }
+    }
+    @keyframes wobble { from { transform: translateY(-0.4vh); } to { transform: translateY(0.4vh); } }
+
+    /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  SHARED PIECES  ━━ */
+    .screen { position: absolute; inset: 0; z-index: 1; display: none; }
+    body.mode-lineup  #lineup,
+    body.mode-results #results { display: block; }
+    body.mode-match:not(.fullscreen) #bar { display: grid; }
+    body.mode-match.fullscreen #full { display: grid; }
+
+    .panel {
+      background: var(--pale);
+      border: var(--line) solid var(--ink);
+      border-radius: var(--round);
+      box-shadow: 0 0.7vh 0 rgba(20,17,12,0.35);
+    }
+    .comb-dark {  /* the dark honeycomb behind robot photos (placeholders are white) */
+      background-color: var(--ink-2);
+      background-size: 6.5vh 11.26vh;
+    }
+    .title-panel {
+      position: relative;
+      display: flex; align-items: center; gap: 2vh;
+      padding: 1.2vh 3vh 1.2vh 1.6vh;
+      animation: dropIn 0.6s cubic-bezier(.2,.9,.3,1.2) both;
+    }
+    .title-panel .emblem { width: 9vh; height: 9vh; flex: 0 0 auto; }
+    .title-panel .logo { height: 9vh; max-width: 26vh; object-fit: contain; flex: 0 0 auto; }
+    .title-text { flex: 1 1 auto; text-align: center; min-width: 0; }
+    .title-main {
+      font-weight: 900; font-size: 7vh; line-height: 0.95; text-transform: uppercase; letter-spacing: 0.15vh;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .title-sub {
+      font-weight: 700; font-size: 2.6vh; letter-spacing: 0.3vh; text-transform: uppercase;
+      color: var(--ink-2); margin-top: 0.4vh;
+    }
+    .title-sub:empty { display: none; }
+    @keyframes dropIn { from { opacity: 0; transform: translateY(-3vh) scale(0.96); } to { opacity: 1; transform: none; } }
+    @keyframes popIn  { 0% { opacity: 0; transform: scale(0.6); } 70% { transform: scale(1.06); } 100% { opacity: 1; transform: none; } }
+    @keyframes riseIn { from { opacity: 0; transform: translateY(4vh); } to { opacity: 1; transform: none; } }
+    @keyframes slideL { from { opacity: 0; transform: translateX(-8vw); } to { opacity: 1; transform: none; } }
+    @keyframes slideR { from { opacity: 0; transform: translateX(8vw); } to { opacity: 1; transform: none; } }
+
+    /* Hexagon (pointy-top), e.g. team number badges and icons */
+    .hex { clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
+
+    /* A robot: photo (transparent cut-out) with its number and name */
+    .bot { display: flex; flex-direction: column; align-items: center; min-width: 0; min-height: 0; }
+    .bot .photo { position: relative; flex: 1 1 0; width: 100%; min-height: 0; }
+    .bot .photo img, .lineup-row .photo img {
+      position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: center bottom;
+      filter: drop-shadow(0 0.6vh 0.9vh rgba(0,0,0,0.6));
+    }
+    .bot .photo img.placeholder, .lineup-row .photo img.placeholder { inset: 15%; width: 70%; height: 70%; object-position: center; filter: none; }
+    .bot .num {
+      flex: 0 0 auto; margin-top: 0.6vh;
+      background: var(--honey); color: var(--ink);
+      border: 0.35vh solid var(--ink); border-radius: 0.9vh;
+      font-weight: 900; line-height: 1; padding: 0.2vh 1.2vh 0.1vh;
+    }
+    .bot .name {
+      flex: 0 0 auto; font-weight: 700; text-align: center; line-height: 1.05;
+      color: var(--cream); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .bot .name:empty { display: none; }
+
+    /* Leave / Park marks under a robot (during the match) */
+    .marks { display: flex; gap: 0.6vh; margin-top: 0.5vh; flex: 0 0 auto; }
+    .mark {
+      display: flex; align-items: center; justify-content: center;
+      width: 3.4vh; height: 3.4vh; border-radius: 0.7vh;
+      border: 0.3vh solid rgba(255,255,255,0.55); color: rgba(255,255,255,0.55);
+      font-weight: 900; font-size: 2.2vh; line-height: 1;
+      transition: background 0.25s, color 0.25s, border-color 0.25s;
+    }
+    .mark.on { background: var(--honey); border-color: var(--ink); color: var(--ink); animation: popIn 0.35s ease-out; }
+
+    /* Counter chip: icon, value, label */
+    .chip { display: flex; align-items: center; gap: 0.8vh; }
+    .chip .ico { width: 4.2vh; height: 4.2vh; flex: 0 0 auto; }
+    .chip .val { font-weight: 900; font-size: 4.6vh; line-height: 1; color: #fff; min-width: 2.6vh; }
+    .chip .max { font-weight: 700; font-size: 2.6vh; color: rgba(255,255,255,0.75); }
+    .chip .lbl { font-weight: 700; font-size: 1.7vh; letter-spacing: 0.15vh; text-transform: uppercase; color: rgba(255,255,255,0.8); line-height: 1; }
+    .chip .stack { display: flex; flex-direction: column; gap: 0.2vh; }
+    .chip.zero .val { color: rgba(255,255,255,0.55); }
+    .bump { animation: bump 0.45s ease-out; }
+    @keyframes bump { 0% { transform: scale(1); } 35% { transform: scale(1.25); } 100% { transform: scale(1); } }
+
+    /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  LINEUP  ━━ */
+    #lineup .title-panel { position: absolute; top: 3.5vh; left: 50%; transform: translateX(-50%); width: 62vw; }
+    #lineup .title-panel { animation: none; }
+    #lineup .title-wrap { position: absolute; top: 3.5vh; left: 0; right: 0; display: flex; justify-content: center; animation: dropIn 0.6s cubic-bezier(.2,.9,.3,1.2) both; }
+    #lineup .title-wrap .title-panel { position: relative; top: 0; left: 0; transform: none; }
+    .alliance-panel {
+      position: absolute; top: 21vh; bottom: 5vh; width: 41vw;
+      display: flex; flex-direction: column; overflow: hidden;
+      border: var(--line) solid var(--ink); border-radius: var(--round);
+      box-shadow: 0 0.8vh 0 rgba(20,17,12,0.35);
+    }
+    .alliance-panel.red  { left: 3vw;  animation: slideL 0.7s 0.15s cubic-bezier(.2,.9,.3,1.1) both; }
+    .alliance-panel.blue { right: 3vw; animation: slideR 0.7s 0.15s cubic-bezier(.2,.9,.3,1.1) both; }
+    .alliance-head {
+      flex: 0 0 auto; padding: 1vh 2vh; text-align: center;
+      font-weight: 900; font-size: 4.2vh; letter-spacing: 0.4vh; text-transform: uppercase; color: #fff;
+      border-bottom: var(--line) solid var(--ink);
+    }
+    .red  .alliance-head { background: var(--red); }
+    .blue .alliance-head { background: var(--blue); }
+    .alliance-body { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
+    .red  .alliance-body { background-color: var(--red-d); }
+    .blue .alliance-body { background-color: var(--blue-d); }
+    .lineup-row {
+      flex: 1 1 0; min-height: 0; display: flex; align-items: center; gap: 2.5vh; padding: 1.6vh 3vh;
+      animation: riseIn 0.6s cubic-bezier(.2,.9,.3,1.1) both;
+    }
+    .lineup-row + .lineup-row { border-top: 0.3vh dashed rgba(242,229,5,0.35); }
+    .blue .lineup-row { flex-direction: row-reverse; }
+    .lineup-row .photo { flex: 0 0 55%; height: 100%; position: relative; }
+    .lineup-row .photo img { object-position: center; }
+    .lineup-row .info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1vh; }
+    .blue .lineup-row .info { align-items: flex-end; text-align: right; }
+    .lineup-row .info .num {
+      align-self: flex-start; background: var(--honey); border: 0.45vh solid var(--ink); border-radius: 1.2vh;
+      font-weight: 900; font-size: 8vh; line-height: 1; padding: 0.4vh 2vh 0.2vh; color: var(--ink);
+    }
+    .blue .lineup-row .info .num { align-self: flex-end; }
+    .lineup-row .info .name { color: #fff; font-weight: 700; font-size: 3.6vh; line-height: 1.05; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+    .lineup-row .info .rank { color: var(--pale); font-weight: 600; font-size: 2.4vh; letter-spacing: 0.2vh; text-transform: uppercase; }
+    .lineup-row .info .rank:empty { display: none; }
+    #vs {
+      position: absolute; left: 50%; top: 55vh; width: 13vh; height: 15vh; margin-left: -6.5vh;
+      display: flex; align-items: center; justify-content: center;
+      animation: popIn 0.6s 0.6s both;
+    }
+    #vs .hex { position: absolute; inset: 0; background: var(--ink); }
+    #vs .hex.inner { inset: 0.8vh; background: var(--honey); }
+    #vs span { position: relative; font-weight: 900; font-size: 6vh; }
+
+    /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  MATCH: bottom scoreboard  ━━ */
+    #bar {
+      position: absolute; top: auto; left: 1vw; right: 1vw; bottom: 1.4vh; height: 28vh; z-index: 1;
+      grid-template-rows: 4.6vh 1fr;
+      grid-template-columns: 19.5fr 14fr 9fr 12.5fr 9fr 14fr 19.5fr;
+      border: var(--line) solid var(--ink); border-radius: var(--round); overflow: hidden;
+      box-shadow: 0 0.6vh 1.6vh rgba(0,0,0,0.45);
+      animation: riseIn 0.6s cubic-bezier(.2,.9,.3,1.1) both;
+    }
+    #bar-top {
+      grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between;
+      background: var(--ink); color: var(--honey); padding: 0 2vh;
+      font-weight: 700; font-size: 2.6vh; letter-spacing: 0.25vh; text-transform: uppercase;
+    }
+    #bar-top .mid { display: flex; align-items: center; gap: 1vh; }
+    #bar-top .mid svg { width: 3vh; height: 3vh; }
+    #bar-top .side { flex: 1 1 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--pale); }
+    #bar-top .side.right { text-align: right; }
+    .cell { min-width: 0; min-height: 0; position: relative; }
+    .cell + .cell { border-left: var(--line) solid var(--ink); }
+    .cell.bots { display: flex; justify-content: space-evenly; gap: 1vh; padding: 1.2vh 1.2vh 1vh; }
+    .cell.bots .bot { flex: 1 1 0; }
+    .cell.bots .bot .num { font-size: 2.8vh; }
+    .cell.bots .bot .name { display: none; }
+    .red.cell.bots  { background-color: var(--red-d); }
+    .blue.cell.bots { background-color: var(--blue-d); }
+    .cell.details {
+      display: flex; flex-direction: column; justify-content: center; gap: 1vh; padding: 1vh 1.8vh;
+    }
+    .red.cell.details  { background: linear-gradient(180deg, #96171f, var(--red-d)); }
+    .blue.cell.details { background: linear-gradient(180deg, #123f80, var(--blue-d)); }
+    .blue.cell.details { align-items: flex-end; }
+    .blue.cell.details .chip { flex-direction: row-reverse; text-align: right; }
+    body.no-details .cell.details > * { visibility: hidden; }
+    .cell.score { display: flex; flex-direction: column; align-items: center; justify-content: center; color: #fff; }
+    .red.cell.score  { background: var(--red); }
+    .blue.cell.score { background: var(--blue); }
+    .score .lbl { font-weight: 900; font-size: 3.4vh; letter-spacing: 0.3vh; text-transform: uppercase; opacity: 0.9; }
+    .score .val { font-weight: 900; font-size: 13vh; line-height: 0.9; text-shadow: 0 0.5vh 0 rgba(0,0,0,0.25); }
+    .cell.timer {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: var(--honey); color: var(--ink); overflow: hidden;
+    }
+    .timer .comb-bg { position: absolute; inset: 0; opacity: 0.35; background-size: 6.5vh 11.26vh; }
+    .timer > *:not(.comb-bg) { position: relative; }
+    .timer .phase {
+      font-weight: 900; font-size: 2.7vh; letter-spacing: 0.3vh; text-transform: uppercase;
+      background: var(--ink); color: var(--honey); border-radius: 0.8vh; padding: 0.2vh 1.4vh 0.1vh;
+    }
+    .timer .clock { font-weight: 900; font-size: 10.5vh; line-height: 0.95; font-variant-numeric: tabular-nums; }
+    .timer .progress {
+      width: 80%; height: 1.2vh; border: 0.3vh solid var(--ink); border-radius: 1vh; background: var(--pale); overflow: hidden; position: relative;
+    }
+    .timer .progress .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 0; background: var(--ink); }
+    .timer .progress .tick { position: absolute; top: 0; bottom: 0; width: 0.3vh; background: var(--gold); }
+    [data-phase="endgame"] .timer, [data-phase="endgame"].timer { background: var(--amber); }
+    [data-phase="over"] .timer .clock, [data-phase="aborted"] .timer .clock { opacity: 0.5; }
+    .phase.pulse { animation: phasePulse 0.9s ease-out; }
+    @keyframes phasePulse { 0% { transform: scale(1); } 30% { transform: scale(1.3); } 100% { transform: scale(1); } }
+
+    /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  MATCH: full screen  ━━ */
+    #full {
+      position: absolute; inset: 0; z-index: 1; padding: 3vh 2.5vw 3.5vh;
+      grid-template-columns: 26vw 1fr 26vw; grid-template-rows: 1fr; gap: 2vw;
+    }
+    #full .alliance-panel { position: relative; top: auto; bottom: auto; left: auto; right: auto; width: auto; height: 100%; }
+    #full .alliance-body { padding: 1.2vh 1.6vh; gap: 1.2vh; }
+    #full .bot { flex: 1 1 0; }
+    #full .bot .num { font-size: 4.4vh; }
+    #full .bot .name { font-size: 2.4vh; margin-top: 0.3vh; }
+    #full .mark { width: 4.6vh; height: 4.6vh; font-size: 3vh; }
+    #full-mid { display: flex; flex-direction: column; gap: 2.2vh; min-width: 0; }
+    #full-mid .title-panel { padding: 1vh 2vh; }
+    #full-mid .title-main { font-size: 5vh; }
+    #full-timer {
+      position: relative; flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; gap: 0.6vh;
+      padding: 2vh 0 2.4vh; overflow: hidden; border: var(--line) solid var(--ink); border-radius: var(--round);
+      background: var(--honey); box-shadow: 0 0.7vh 0 rgba(20,17,12,0.35);
+      animation: popIn 0.6s 0.2s both;
+    }
+    #full-timer .phase { font-size: 4vh; }
+    #full-timer .clock { font-size: 18vh; }
+    #full-timer .progress { height: 1.8vh; width: 70%; }
+    #full-scores { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 2vh; animation: riseIn 0.6s 0.3s both; }
+    .full-side {
+      display: flex; flex-direction: column; overflow: hidden;
+      border: var(--line) solid var(--ink); border-radius: var(--round); box-shadow: 0 0.7vh 0 rgba(20,17,12,0.35);
+    }
+    .full-side .score { flex: 0 0 auto; padding: 1vh 0 1.4vh; display: flex; flex-direction: column; align-items: center; color: #fff; }
+    .full-side.red .score  { background: var(--red); }
+    .full-side.blue .score { background: var(--blue); }
+    .full-side .score .val { font-size: 12vh; }
+    .full-side .score .lbl { font-size: 3vh; }
+    .full-side .details { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 1.4vh; padding: 1.4vh 2.4vh; border-top: var(--line) solid var(--ink); }
+    .full-side.red .details  { background: var(--red-d); }
+    .full-side.blue .details { background: var(--blue-d); }
+
+    /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━  RESULTS  ━━ */
+    #results .title-wrap { position: absolute; top: 3vh; left: 0; right: 0; display: flex; justify-content: center; animation: dropIn 0.6s cubic-bezier(.2,.9,.3,1.2) both; }
+    #results .title-panel { animation: none; min-width: 50vw; max-width: 70vw; }
+    #results .title-main { font-size: 8vh; }
+    body.win-red  #results .title-panel { background: var(--red); color: #fff; }
+    body.win-blue #results .title-panel { background: var(--blue); color: #fff; }
+    body.win-red #results .title-sub, body.win-blue #results .title-sub { color: var(--pale); }
+    #results .alliance-panel { top: 20vh; bottom: 4vh; width: 25vw; }
+    #results .alliance-panel.red { left: 2.5vw; }
+    #results .alliance-panel.blue { right: 2.5vw; }
+    #results .alliance-body { padding: 1.4vh 2vh; gap: 1.6vh; }
+    #results .bot { flex: 1 1 0; }
+    #results .bot .num { font-size: 4.8vh; }
+    #results .bot .name { font-size: 2.6vh; margin-top: 0.3vh; }
+    #results .alliance-panel.loser { filter: saturate(0.55) brightness(0.8); }
+    #results .alliance-panel.winner { box-shadow: 0 0 0 0.8vh var(--honey), 0 0.8vh 2.6vh rgba(0,0,0,0.45); }
+    #results .alliance-panel.winner .alliance-head {
+      background: var(--honey); color: var(--ink);
+      display: flex; align-items: center; justify-content: center; gap: 1.4vh;
+    }
+    .alliance-head svg { width: 4.2vh; height: 4.2vh; animation: popIn 0.5s 0.9s both; }
+    #res-mid { position: absolute; top: 20vh; bottom: 4vh; left: 30.5vw; right: 30.5vw; display: flex; flex-direction: column; gap: 2vh; }
+    #res-scores { flex: 0 0 auto; display: grid; grid-template-columns: 1fr 1fr; border: var(--line) solid var(--ink); border-radius: var(--round); overflow: hidden; box-shadow: 0 0.7vh 0 rgba(20,17,12,0.35); animation: popIn 0.6s 0.35s both; }
+    #res-scores .score { padding: 1vh 0 3.6vh; display: flex; flex-direction: column; align-items: center; color: #fff; position: relative; }
+    #res-scores .score.red  { background: var(--red); }
+    #res-scores .score.blue { background: var(--blue); border-left: var(--line) solid var(--ink); }
+    #res-scores .score .val { font-size: 17vh; }
+    #res-scores .score.win .val { color: var(--honey); text-shadow: 0 0.5vh 0 var(--ink); }
+    .high-score {
+      position: absolute; bottom: 0.9vh; left: 50%; transform: translateX(-50%); white-space: nowrap;
+      background: var(--honey); color: var(--ink); border-radius: 0.8vh; padding: 0.1vh 1vh;
+      font-weight: 900; font-size: 1.9vh; letter-spacing: 0.15vh;
+    }
+    #breakdown {
+      flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+      border: var(--line) solid var(--ink); border-radius: var(--round); box-shadow: 0 0.7vh 0 rgba(20,17,12,0.35);
+      animation: riseIn 0.6s 0.55s both;
+    }
+    .brow { flex: 1 1 0; display: grid; grid-template-columns: 1fr 2fr 1fr; align-items: center; background: var(--pale); min-height: 0; }
+    .brow:nth-child(even) { background: var(--cream); }
+    .brow + .brow { border-top: 0.25vh solid rgba(20,17,12,0.25); }
+    .brow .v { font-weight: 900; font-size: 5.2vh; text-align: center; line-height: 1; }
+    .brow .v.r { color: var(--red); }
+    .brow .v.b { color: var(--blue); }
+    .brow .k { font-weight: 900; font-size: 3.4vh; letter-spacing: 0.25vh; text-align: center; text-transform: uppercase; display: flex; align-items: center; justify-content: center; gap: 1vh; }
+    .brow .k svg { width: 3.4vh; height: 3.4vh; }
+    .brow.rp { background: var(--ink); color: var(--honey); }
+    .brow.rp .k { font-size: 2.6vh; color: var(--pale); }
+    .brow.rp { flex: 0.9 1 0; grid-template-columns: 1.5fr 0.7fr 1.5fr; }
+    .rp-list { display: flex; justify-content: center; gap: 0.5vh; flex-wrap: nowrap; padding: 0 0.6vh; }
+    .rp-pill { white-space: nowrap; font-weight: 900; font-size: 1.8vh; letter-spacing: 0.1vh; border-radius: 0.7vh; padding: 0.15vh 0.8vh; border: 0.25vh solid var(--gold); color: rgba(236,232,156,0.45); }
+    .rp-pill.on { background: var(--honey); border-color: var(--honey); color: var(--ink); }
+    body.no-robots #results .alliance-panel { display: none; }
+    body.no-robots #res-mid { left: 22vw; right: 22vw; }
+  </style>
+</head>
+<body class="mode-lineup">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <!-- A bee (drawn for this overlay) -->
+      <symbol id="i-bee" viewBox="0 0 64 64">
+        <ellipse cx="25" cy="18" rx="11" ry="14" fill="#fff" fill-opacity=".8" stroke="#14110c" stroke-width="3" transform="rotate(-25 25 18)"/>
+        <ellipse cx="38" cy="16" rx="9" ry="12" fill="#fff" fill-opacity=".8" stroke="#14110c" stroke-width="3" transform="rotate(20 38 16)"/>
+        <ellipse cx="32" cy="38" rx="20" ry="15" fill="#f2e505" stroke="#14110c" stroke-width="3.5"/>
+        <path d="M26 24.5 Q22 38 26 51.5 M36 23.6 Q32 38 36 52.4" stroke="#14110c" stroke-width="5" fill="none"/>
+        <circle cx="49" cy="35" r="2.6" fill="#14110c"/>
+        <path d="M12 38 L5 40 L12 42" fill="#14110c"/>
+      </symbol>
+      <!-- Honeycomb cluster, after the season logo's (two-tone hexes) -->
+      <symbol id="i-comb" viewBox="0 0 100 100">
+        <g stroke="#14110c" stroke-width="5" stroke-linejoin="round">
+          <path d="M50 4 L66 13 L66 31 L50 40 L34 31 L34 13 Z" fill="#f2e505"/>
+          <path d="M31 33 L47 42 L47 60 L31 69 L15 60 L15 42 Z" fill="#ece89c"/>
+          <path d="M69 33 L85 42 L85 60 L69 69 L53 60 L53 42 Z" fill="#b99d1b"/>
+          <path d="M50 64 L66 73 L66 91 L50 100 L34 91 L34 73 Z" fill="#f2e505" transform="translate(0,-4)"/>
+        </g>
+      </symbol>
+      <!-- Hive (hexagon with a hole), flower, trophy -->
+      <symbol id="i-hive" viewBox="0 0 40 40">
+        <path d="M20 2 L36 11 L36 29 L20 38 L4 29 L4 11 Z" fill="#f2e505" stroke="#14110c" stroke-width="3" stroke-linejoin="round"/>
+        <path d="M8 17 H32 M8 24 H32" stroke="#14110c" stroke-width="2.5"/>
+        <circle cx="20" cy="29" r="3.2" fill="#14110c"/>
+      </symbol>
+      <symbol id="i-flower" viewBox="0 0 40 40">
+        <g fill="#ece89c" stroke="#14110c" stroke-width="2.5">
+          <circle cx="20" cy="8.5" r="7"/><circle cx="31" cy="16.5" r="7"/><circle cx="27" cy="29.5" r="7"/>
+          <circle cx="13" cy="29.5" r="7"/><circle cx="9" cy="16.5" r="7"/>
+        </g>
+        <circle cx="20" cy="20" r="6.5" fill="#f2e505" stroke="#14110c" stroke-width="2.5"/>
+      </symbol>
+      <symbol id="i-foul" viewBox="0 0 40 40">
+        <path d="M20 3 L37 35 H3 Z" fill="#f5b800" stroke="#14110c" stroke-width="3" stroke-linejoin="round"/>
+        <path d="M20 14 V25" stroke="#14110c" stroke-width="4" stroke-linecap="round"/><circle cx="20" cy="30.5" r="2.4" fill="#14110c"/>
+      </symbol>
+      <symbol id="i-trophy" viewBox="0 0 40 40">
+        <path d="M11 4 H29 V14 A9 9 0 0 1 11 14 Z M11 7 H5 Q5 17 12 17 M29 7 H35 Q35 17 28 17 M20 23 V30 M13 35 H27 V31 H13 Z" fill="none" stroke="#14110c" stroke-width="3.5" stroke-linejoin="round" stroke-linecap="round"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <div id="bg"><div id="comb"></div><div class="bee-fly"><svg><use href="#i-bee"/></svg></div></div>
+
+  <!-- The next match -->
+  <div id="lineup" class="screen">
+    <div class="title-wrap">
+      <div class="panel title-panel">
+        <svg class="emblem"><use href="#i-comb"/></svg>
+        <div class="title-text"><div class="title-main" id="lineup-title">Up Next</div><div class="title-sub" id="lineup-sub"></div></div>
+        <img class="logo" alt="" hidden>
+      </div>
+    </div>
+    <div class="alliance-panel red"><div class="alliance-head">Red Alliance</div><div class="alliance-body comb-dark" id="lineup-red"></div></div>
+    <div class="alliance-panel blue"><div class="alliance-head">Blue Alliance</div><div class="alliance-body comb-dark" id="lineup-blue"></div></div>
+    <div id="vs"><div class="hex"></div><div class="hex inner"></div><span>VS</span></div>
+  </div>
+
+  <!-- During the match (camera): the scoreboard along the bottom -->
+  <div id="bar" class="screen">
+    <div id="bar-top">
+      <div class="side" id="bar-red-teams"></div>
+      <div class="mid"><svg><use href="#i-bee"/></svg><span id="bar-match"></span></div>
+      <div class="side right" id="bar-blue-teams"></div>
+    </div>
+    <div class="cell bots red comb-dark" id="bar-red-bots"></div>
+    <div class="cell details red" id="bar-red-details"></div>
+    <div class="cell score red"><div class="lbl">Red</div><div class="val" data-k="red.total">0</div></div>
+    <div class="cell timer"><div class="comb-bg"></div><div class="phase">Ready</div><div class="clock">0:30</div><div class="progress"><div class="fill"></div></div></div>
+    <div class="cell score blue"><div class="lbl">Blue</div><div class="val" data-k="blue.total">0</div></div>
+    <div class="cell details blue" id="bar-blue-details"></div>
+    <div class="cell bots blue comb-dark" id="bar-blue-bots"></div>
+  </div>
+
+  <!-- During the match (no camera): full screen -->
+  <div id="full" class="screen">
+    <div class="alliance-panel red"><div class="alliance-head">Red Alliance</div><div class="alliance-body comb-dark" id="full-red"></div></div>
+    <div id="full-mid">
+      <div class="panel title-panel"><svg class="emblem"><use href="#i-comb"/></svg><div class="title-text"><div class="title-main" id="full-match">Match</div></div><img class="logo" alt="" hidden></div>
+      <div id="full-timer" class="timer"><div class="comb-bg"></div><div class="phase">Ready</div><div class="clock">0:30</div><div class="progress"><div class="fill"></div></div></div>
+      <div id="full-scores">
+        <div class="full-side red"><div class="score"><div class="lbl">Red</div><div class="val" data-k="red.total">0</div></div><div class="details" id="full-red-details"></div></div>
+        <div class="full-side blue"><div class="score"><div class="lbl">Blue</div><div class="val" data-k="blue.total">0</div></div><div class="details" id="full-blue-details"></div></div>
+      </div>
+    </div>
+    <div class="alliance-panel blue"><div class="alliance-head">Blue Alliance</div><div class="alliance-body comb-dark" id="full-blue"></div></div>
+  </div>
+
+  <!-- A finished match -->
+  <div id="results" class="screen">
+    <div class="title-wrap">
+      <div class="panel title-panel">
+        <svg class="emblem"><use href="#i-comb"/></svg>
+        <div class="title-text"><div class="title-main" id="res-title">Results</div><div class="title-sub" id="res-sub"></div></div>
+        <img class="logo" alt="" hidden>
+      </div>
+    </div>
+    <div class="alliance-panel red" id="res-red-panel"><div class="alliance-head">Red Alliance</div><div class="alliance-body comb-dark" id="res-red"></div></div>
+    <div id="res-mid">
+      <div id="res-scores">
+        <div class="score red"><div class="lbl">Red</div><div class="val" data-k="red.total">0</div></div>
+        <div class="score blue"><div class="lbl">Blue</div><div class="val" data-k="blue.total">0</div></div>
+      </div>
+      <div id="breakdown"></div>
+    </div>
+    <div class="alliance-panel blue" id="res-blue-panel"><div class="alliance-head">Blue Alliance</div><div class="alliance-body comb-dark" id="res-blue"></div></div>
+  </div>
+
+  <script>
+  (function () {
+    'use strict';
+    const p = new URLSearchParams(location.search);
+    const get = (k, d) => (p.has(k) && p.get(k) !== '' ? p.get(k) : d);
+    const num = (k, d) => { const v = parseFloat(get(k, '')); return isFinite(v) && v >= 0 ? v : d; };
+    const PLACEHOLDER = 'assets/robot-placeholder.svg';
+    const POLL_MS = 1000;
+    const ALLIANCES = ['red', 'blue'];
+    const field = get('field', '');
+    const showMatchName = get('match', '1') !== '0';
+    const showResults = get('results', '1') !== '0';
+    const showTimer = get('timer', '1') !== '0';
+    const showDetails = get('details', '1') !== '0';
+    const showRp = get('rp', '1') !== '0';
+    const lineupTitle = get('title', 'Up Next');
+    const WIN_TITLES = { red: 'Red Alliance Wins', blue: 'Blue Alliance Wins', tie: 'Tie Match' };
+
+    const DUR = { auto: num('auto', 30), transition: num('transition', 8), teleop: num('teleop', 120) };
+    const ENDGAME_AT = Math.min(num('endgameAt', 60), DUR.teleop);
+    const TOTAL = DUR.auto + DUR.transition + DUR.teleop;
+    const PHASE_LABELS = {
+      ready: get('readyLabel', 'Ready'), auto: get('autoLabel', 'Autonomous'),
+      transition: get('transitionLabel', 'Transition'), teleop: get('teleopLabel', 'TeleOp'),
+      endgame: get('endgameLabel', 'Flowers'), over: get('overLabel', 'Match Over'),
+      aborted: get('abortedLabel', 'Match Aborted'),
+    };
+
+    if (get('transparent', '0') === '1') document.body.classList.add('transparent');
+    if (get('matchBackground', '0') === '1') document.body.classList.add('keep-bg');
+    if (get('fullscreen', '0') === '1') document.body.classList.add('fullscreen', 'keep-bg');
+    if (!showDetails) document.body.classList.add('no-details');
+    const logo = get('logo', '');
+    if (logo) document.querySelectorAll('.title-panel .logo').forEach((img) => { img.src = logo; img.hidden = false; });
+
+    // Honeycomb pattern (pointy-top hexagons), as tiles
+    function combTile(stroke, opacity, width) {
+      const r = 28, w = Math.sqrt(3) * r, h = 3 * r;
+      const hex = (cx, cy) => {
+        const pts = [[cx, cy - r], [cx + w / 2, cy - r / 2], [cx + w / 2, cy + r / 2], [cx, cy + r], [cx - w / 2, cy + r / 2], [cx - w / 2, cy - r / 2]];
+        return '<path d="M' + pts.map((q) => q[0].toFixed(2) + ' ' + q[1].toFixed(2)).join(' L') + ' Z"/>';
+      };
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w.toFixed(2) + '" height="' + h + '" viewBox="0 0 ' + w.toFixed(2) + ' ' + h + '">' +
+        '<g fill="none" stroke="' + stroke + '" stroke-opacity="' + opacity + '" stroke-width="' + width + '">' +
+        hex(0, 0) + hex(w, 0) + hex(w / 2, 1.5 * r) + hex(0, 3 * r) + hex(w, 3 * r) + '</g></svg>';
+      return 'url("data:image/svg+xml,' + encodeURIComponent(svg) + '")';
+    }
+    document.getElementById('comb').style.backgroundImage = combTile('#b99d1b', 0.9, 3);
+    const darkComb = combTile('#f2e505', 0.08, 2.5);
+    document.querySelectorAll('.comb-dark').forEach((el) => { el.style.backgroundImage = darkComb; });
+    const timerComb = combTile('#14110c', 0.25, 2.5);
+    document.querySelectorAll('.timer .comb-bg').forEach((el) => { el.style.backgroundImage = timerComb; });
+
+    // ── Score details: FTC Live's BiobuzzScoreDetail (SCORE_UPDATE / SHOW_RESULTS params) ──
+    // params.redScores / blueScores have, per alliance: autoRobot1Leave/autoRobot2Leave,
+    // autoRobotNPark, teleopRobotNPark (booleans), autoHiveTips/teleopHiveTips,
+    // flowersOwned, and points: autoLeavePoints, autoParkPoints, autoHivePoints,
+    // teleopHivePoints, teleopFlowerPoints, teleopGardenPoints, teleopParkPoints,
+    // preFoulTotal, foulPointsCommitted (given to the other alliance), swarmRP/pollinator1RP/2RP.
+    // SHOW_RESULTS also has redScore/blueScore (the totals) and redHighScore/blueHighScore.
+    const n = (v) => (typeof v === 'number' && isFinite(v) ? v : 0);
+    function scoreModel(scores, results) {
+      scores = scores || {};
+      const src = (results && (scores.SHOW_RESULTS || scores.SCORE_UPDATE)) || scores.SCORE_UPDATE || scores.SHOW_RESULTS || null;
+      const model = { has: false, red: {}, blue: {} };
+      for (const a of ALLIANCES) {
+        const other = a === 'red' ? 'blue' : 'red';
+        const own = src && src[a + 'Scores'];
+        const opp = src && src[other + 'Scores'];
+        const m = model[a];
+        if (own && typeof own === 'object') {
+          model.has = true;
+          const oppFoul = opp ? n(opp.foulPointsCommitted) : 0;
+          m.total = typeof src[a + 'Score'] === 'number' ? src[a + 'Score'] : n(own.preFoulTotal) + oppFoul;
+          m.leavePark = n(own.autoLeavePoints) + n(own.autoParkPoints) + n(own.teleopParkPoints);
+          m.hive = n(own.autoHivePoints) + n(own.teleopHivePoints);
+          m.flower = n(own.teleopFlowerPoints);
+          m.garden = n(own.teleopGardenPoints);
+          m.foul = oppFoul;
+          m.hiveTips = n(own.autoHiveTips) + n(own.teleopHiveTips);
+          m.flowers = n(own.flowersOwned);
+          m.robots = [1, 2, 3].map((i) => ({
+            leave: own['autoRobot' + i + 'Leave'], autoPark: own['autoRobot' + i + 'Park'], park: own['teleopRobot' + i + 'Park'],
+          })).filter((r) => r.leave !== undefined || r.autoPark !== undefined || r.park !== undefined);
+          m.rp = { Swarm: !!own.swarmRP, 'Pollinator 1': !!own.pollinator1RP, 'Pollinator 2': !!own.pollinator2RP };
+          m.highScore = !!src[a + 'HighScore'];
+        }
+        if (results) m.total = results[a + '_score'];  // the posted score is the final word
+      }
+      model.level = src && src.tournamentLevel;
+      return model;
+    }
+
+    // ── Building blocks ──────────────────────────────────────────────────────
+    function el(tag, cls, text) {
+      const e = document.createElement(tag);
+      if (cls) e.className = cls;
+      if (text != null) e.textContent = text;
+      return e;
+    }
+    function icon(id, cls) {
+      const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      if (cls) s.setAttribute('class', cls);
+      const u = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+      u.setAttribute('href', '#' + id);
+      s.append(u);
+      return s;
+    }
+    function robotImage(alliance, team) {
+      const img = document.createElement('img');
+      img.alt = team && team.number ? (alliance + ' alliance robot ' + team.number) : '';
+      const sources = (team && team.photos ? team.photos : []).filter(Boolean);
+      let i = 0;
+      const next = () => {
+        if (i < sources.length) { img.src = sources[i++]; return; }
+        img.onerror = null;
+        img.src = PLACEHOLDER;
+        img.classList.add('placeholder');
+      };
+      img.onerror = next;
+      next();
+      return img;
+    }
+    // A robot with its number (and name); marks=true adds its Leave / Park marks
+    function bot(alliance, team, index, marks) {
+      const b = el('div', 'bot');
+      const photo = el('div', 'photo');
+      photo.append(robotImage(alliance, team));
+      b.append(photo, el('div', 'num', team && team.number ? team.number : '—'), el('div', 'name', team && team.name ? team.name : ''));
+      if (marks) {
+        const m = el('div', 'marks');
+        const leave = el('div', 'mark', 'L');
+        leave.dataset.mark = alliance + '.' + index + '.leave';
+        leave.title = 'Leave';
+        const park = el('div', 'mark', 'P');
+        park.dataset.mark = alliance + '.' + index + '.park';
+        park.title = 'Park';
+        m.append(leave, park);
+        b.append(m);
+      }
+      return b;
+    }
+    function chip(iconId, key, label, max) {
+      const c = el('div', 'chip');
+      c.append(icon(iconId, 'ico'));
+      const stack = el('div', 'stack');
+      const line = el('div');
+      const v = el('span', 'val', '0');
+      v.dataset.k = key;
+      line.append(v);
+      if (max) line.append(el('span', 'max', ' / ' + max));
+      stack.append(line, el('div', 'lbl', label));
+      c.append(stack);
+      c.dataset.chip = key;
+      return c;
+    }
+    function detailChips(container, alliance) {
+      container.textContent = '';
+      container.append(
+        chip('i-hive', alliance + '.hiveTips', 'Hive tips'),
+        chip('i-flower', alliance + '.flowers', 'Flowers owned', 4),
+        chip('i-foul', alliance + '.foul', 'Foul points'),
+      );
+    }
+    function matchText(match, fallback) {
+      let text = (match && (match.name || match.short_name)) || fallback || '';
+      const f = match && match.field;
+      if (f > 0) text += (text ? ' · ' : '') + 'Field ' + f;
+      return showMatchName ? text : '';
+    }
+    function teamsLine(teams) {
+      return (teams || []).map((t) => t.number).join(' · ');
+    }
+    function replay(root) {  // replay a screen's entrance animations
+      root.querySelectorAll('*').forEach((e) => { if (getComputedStyle(e).animationName !== 'none') { e.style.animation = 'none'; void e.offsetWidth; e.style.animation = ''; } });
+    }
+
+    // ── Filling in scores (in place, so a new score doesn't replay the screen) ──
+    let model = { has: false, red: {}, blue: {} };
+    let phase = '';
+    function fillScores() {
+      document.querySelectorAll('[data-k]').forEach((e) => {
+        const [a, k] = e.dataset.k.split('.');
+        const v = model[a] ? model[a][k] : undefined;
+        const text = v == null ? (k === 'total' ? '0' : '—') : String(v);
+        if (e.textContent !== text) {
+          const had = e.textContent !== '';
+          e.textContent = text;
+          if (had) { e.classList.remove('bump'); void e.offsetWidth; e.classList.add('bump'); }
+        }
+        const c = e.closest('.chip');
+        if (c) c.classList.toggle('zero', !v);
+      });
+      // Foul points only when there are some
+      document.querySelectorAll('[data-chip$=".foul"]').forEach((c) => {
+        const a = c.dataset.chip.split('.')[0];
+        c.hidden = !(model[a] && model[a].foul);
+      });
+      const teleop = phase === 'teleop' || phase === 'endgame' || phase === 'over';
+      document.querySelectorAll('[data-mark]').forEach((e) => {
+        const [a, i, what] = e.dataset.mark.split('.');
+        const r = model[a] && model[a].robots ? model[a].robots[+i] : null;
+        const on = !!r && (what === 'leave' ? !!r.leave : !!(teleop ? r.park : r.autoPark));
+        e.classList.toggle('on', on);
+      });
+    }
+
+    // ── Screens ──────────────────────────────────────────────────────────────
+    function setMode(mode, winner) {
+      document.body.classList.remove('mode-lineup', 'mode-match', 'mode-results', 'win-red', 'win-blue', 'no-robots');
+      document.body.classList.add('mode-' + mode);
+      if (mode === 'results' && (winner === 'red' || winner === 'blue')) document.body.classList.add('win-' + winner);
+      if (mode !== 'match') stopTimer();
+    }
+
+    function renderLineup(lineup) {
+      setMode('lineup');
+      document.getElementById('lineup-title').textContent = lineupTitle;
+      const sub = [matchText(lineup && lineup.match), get('event', '')].filter(Boolean).join(' — ');
+      document.getElementById('lineup-sub').textContent = sub;
+      for (const a of ALLIANCES) {
+        const body = document.getElementById('lineup-' + a);
+        body.textContent = '';
+        const teams = lineup && lineup[a].length ? lineup[a] : [null, null];
+        teams.forEach((t, i) => {
+          const row = el('div', 'lineup-row');
+          row.style.animationDelay = (0.35 + 0.15 * i) + 's';
+          const photo = el('div', 'photo');
+          photo.append(robotImage(a, t));
+          const info = el('div', 'info');
+          info.append(el('div', 'num', t && t.number ? t.number : '—'), el('div', 'name', t && t.name ? t.name : ''));
+          info.append(el('div', 'rank', t && t.ranking > 0 ? 'Rank ' + t.ranking : ''));
+          row.append(photo, info);
+          body.append(row);
+        });
+      }
+      replay(document.getElementById('lineup'));
+    }
+
+    function renderResults(lineup, results) {
+      const winner = results.winner;
+      setMode('results', winner);
+      if (!lineup) document.body.classList.add('no-robots');
+      document.getElementById('res-title').textContent = WIN_TITLES[winner] || WIN_TITLES.tie;
+      const match = lineup ? lineup.match : { short_name: results.short_name, field: results.field };
+      document.getElementById('res-sub').textContent = [matchText(match, results.short_name), get('event', '')].filter(Boolean).join(' — ');
+      for (const a of ALLIANCES) {
+        const panel = document.getElementById('res-' + a + '-panel');
+        panel.classList.toggle('winner', winner === a);
+        panel.classList.toggle('loser', winner !== a && winner !== 'tie');
+        const head = panel.querySelector('.alliance-head');
+        head.textContent = winner === a ? 'Winner' : (a === 'red' ? 'Red Alliance' : 'Blue Alliance');
+        if (winner === a) { head.prepend(icon('i-trophy')); head.append(icon('i-trophy')); }
+        const body = document.getElementById('res-' + a);
+        body.textContent = '';
+        (lineup && lineup[a].length ? lineup[a] : []).forEach((t, i) => body.append(bot(a, t, i, false)));
+        document.querySelector('#res-scores .score.' + a).classList.toggle('win', winner === a);
+      }
+      buildBreakdown();
+      replay(document.getElementById('results'));
+    }
+
+    const ROWS = [['leavePark', 'Leave & Park', null], ['hive', 'Hive', 'i-hive'], ['flower', 'Flower', 'i-flower'],
+                  ['garden', 'Garden', null], ['foul', 'Foul', 'i-foul']];
+    function breakdownKey() {
+      return JSON.stringify([model.has, model.level, model.red.rp, model.blue.rp, model.red.highScore, model.blue.highScore]);
+    }
+    let breakdownFor = '';
+    function buildBreakdown() {
+      breakdownFor = breakdownKey();
+      const box = document.getElementById('breakdown');
+      box.textContent = '';
+      box.hidden = !model.has;
+      for (const [k, label, ico] of ROWS) {
+        const row = el('div', 'brow');
+        const r = el('div', 'v r'); r.dataset.k = 'red.' + k;
+        const b = el('div', 'v b'); b.dataset.k = 'blue.' + k;
+        const key = el('div', 'k');
+        if (ico) key.append(icon(ico));
+        key.append(document.createTextNode(label));
+        row.append(r, key, b);
+        box.append(row);
+      }
+      if (showRp && model.has && /QUAL/i.test(model.level || '')) {
+        const row = el('div', 'brow rp');
+        const side = (a) => {
+          const list = el('div', 'rp-list');
+          for (const [name, on] of Object.entries(model[a].rp || {})) list.append(el('span', 'rp-pill' + (on ? ' on' : ''), name));
+          return list;
+        };
+        row.append(side('red'), el('div', 'k', 'RP'), side('blue'));
+        box.append(row);
+      }
+      // High score badges on the scores
+      document.querySelectorAll('#res-scores .high-score').forEach((e) => e.remove());
+      for (const a of ALLIANCES) {
+        if (model[a].highScore) document.querySelector('#res-scores .score.' + a).append(el('div', 'high-score', 'NEW HIGH SCORE'));
+      }
+    }
+
+    // ── During the match ─────────────────────────────────────────────────────
+    let clockOffset = 0;
+    let live = null;
+    let ticker = null;
+    let builtFor = null;
+
+    function phaseAt(elapsed) {
+      if (elapsed < DUR.auto) return ['auto', DUR.auto - elapsed];
+      if (elapsed < DUR.auto + DUR.transition) return ['transition', DUR.auto + DUR.transition - elapsed];
+      if (elapsed < TOTAL) { const left = TOTAL - elapsed; return [left <= ENDGAME_AT ? 'endgame' : 'teleop', left]; }
+      return ['over', 0];
+    }
+    function clockText(seconds) {
+      const s = Math.max(0, Math.ceil(seconds - 1e-6));
+      return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    }
+    function tick() {
+      if (!live) return;
+      let ph, left, elapsed = 0;
+      if (live.started_at == null) { ph = 'ready'; left = DUR.auto; }
+      else {
+        const end = live.aborted_at != null ? live.aborted_at : live.frozen_at != null ? live.frozen_at : Date.now() / 1000 + clockOffset;
+        elapsed = Math.max(0, end - live.started_at);
+        [ph, left] = phaseAt(elapsed);
+        if (live.aborted_at != null) ph = 'aborted';
+      }
+      document.querySelectorAll('.timer').forEach((t) => {
+        t.dataset.phase = ph;
+        t.querySelector('.clock').textContent = clockText(left);
+        t.querySelector('.fill').style.width = (Math.min(1, elapsed / TOTAL) * 100) + '%';
+      });
+      if (ph !== phase) {
+        const changed = phase !== '';
+        phase = ph;
+        document.querySelectorAll('.timer .phase').forEach((l) => {
+          l.textContent = PHASE_LABELS[ph] || ph;
+          l.classList.remove('pulse'); void l.offsetWidth;
+          if (changed) l.classList.add('pulse');
+        });
+        fillScores();  // Park shows the auto park until TeleOp
+      }
+    }
+    function stopTimer() {
+      if (ticker) clearInterval(ticker);
+      ticker = null; live = null; builtFor = null; phase = '';
+    }
+
+    function renderMatch(lineup, match) {
+      const entering = !document.body.classList.contains('mode-match');
+      setMode('match');
+      live = { started_at: match.started_at, aborted_at: match.aborted_at, frozen_at: match.frozen_at };
+      const key = JSON.stringify(lineup);
+      if (entering || key !== builtFor) {
+        builtFor = key;
+        const info = lineup && lineup.match ? Object.assign({}, lineup.match, { field: match.field || lineup.match.field })
+                                            : { name: match.name, short_name: match.short_name, field: match.field };
+        document.getElementById('bar-match').textContent = matchText(info, match.short_name);
+        document.getElementById('full-match').textContent = matchText(info, match.short_name) || 'Match';
+        for (const a of ALLIANCES) {
+          const teams = lineup && lineup[a].length ? lineup[a] : [null, null];
+          document.getElementById('bar-' + a + '-teams').textContent = (a === 'red' ? 'Red  ' : 'Blue  ') + teamsLine(lineup ? lineup[a] : []);
+          for (const id of ['bar-' + a + '-bots', 'full-' + a]) {
+            const box = document.getElementById(id);
+            box.textContent = '';
+            teams.forEach((t, i) => box.append(bot(a, t, i, showDetails)));
+          }
+          detailChips(document.getElementById('bar-' + a + '-details'), a);
+          detailChips(document.getElementById('full-' + a + '-details'), a);
+        }
+        for (const prog of document.querySelectorAll('.timer .progress')) {
+          prog.querySelectorAll('.tick').forEach((t) => t.remove());
+          for (const at of [DUR.auto, DUR.auto + DUR.transition, TOTAL - ENDGAME_AT]) {
+            if (at <= 0 || at >= TOTAL) continue;
+            const t = el('div', 'tick');
+            t.style.left = (at / TOTAL * 100) + '%';
+            prog.append(t);
+          }
+        }
+        if (entering) replay(document.getElementById(document.body.classList.contains('fullscreen') ? 'full' : 'bar'));
+      }
+      tick();
+      if (!ticker) ticker = setInterval(tick, 100);
+    }
+
+    function withPhotos(lineup) {
+      if (!lineup) return null;
+      const add = (t) => ({ number: t.number, name: t.name, ranking: t.ranking, photos: [t.photo] });
+      return { match: lineup.match, red: lineup.red.map(add), blue: lineup.blue.map(add) };
+    }
+
+    function show(screen) {
+      if (screen.mode === 'results' && screen.results) renderResults(screen.lineup, screen.results);
+      else if (screen.mode === 'match' && screen.match) renderMatch(screen.lineup, screen.match);
+      else renderLineup(screen.lineup);
+      fillScores();
+    }
+
+    // ── Sample data (demo=...) ───────────────────────────────────────────────
+    function demoScreen(kind) {
+      const team = (number, name, ranking, alliance) => ({ number: number, name: name, ranking: ranking,
+        photos: ['../photos/img/processed/' + number + '-' + alliance + '.png', '../photos/img/processed/' + number + '.png'] });
+      const lineup = { match: { name: 'Qualification 12', short_name: 'Q12', field: 1 },
+        red: [team('10298', 'Brainstormz', 3, 'red'), team('16072', 'Quantum Queens', 7, 'red')],
+        blue: [team('23511', 'Hive Mind Robotics', 1, 'blue'), team('8569', 'RoboKnights', 12, 'blue')] };
+      const detail = (o) => Object.assign({ autoHiveTips: 0, teleopHiveTips: 0, autoRobot1Leave: false, autoRobot2Leave: false,
+        autoRobot1Park: false, autoRobot2Park: false, teleopRobot1Park: false, teleopRobot2Park: false, flowersOwned: 0,
+        autoLeavePoints: 0, autoParkPoints: 0, autoHivePoints: 0, teleopHivePoints: 0, teleopFlowerPoints: 0,
+        teleopGardenPoints: 0, teleopParkPoints: 0, foulPointsCommitted: 0, swarmRP: false, pollinator1RP: false, pollinator2RP: false }, o);
+      const total = (d) => d.autoLeavePoints + d.autoParkPoints + d.autoHivePoints + d.teleopHivePoints + d.teleopFlowerPoints + d.teleopGardenPoints + d.teleopParkPoints;
+      const params = (red, blue, extra) => {
+        red.preFoulTotal = total(red); blue.preFoulTotal = total(blue);
+        return Object.assign({ redScores: red, blueScores: blue, shortName: 'Q12', tournamentLevel: 'QUALIFICATION' }, extra || {});
+      };
+      const now = Date.now() / 1000;
+      const at = (elapsed) => ({ mode: 'match', lineup: lineup, match: { started_at: now - elapsed, aborted_at: null, frozen_at: now } });
+      if (kind === 'lineup') return { mode: 'lineup', lineup: lineup };
+      if (kind === 'auto') return Object.assign(at(12), { scores: { SCORE_UPDATE: params(
+        detail({ autoRobot1Leave: true, autoHiveTips: 1, autoLeavePoints: 3, autoHivePoints: 20 }),
+        detail({ autoRobot1Leave: true, autoRobot2Leave: true, autoLeavePoints: 6, autoHivePoints: 4 })) } });
+      if (kind === 'teleop' || kind === 'endgame') {
+        const late = kind === 'endgame';
+        return Object.assign(at(late ? 140 : 75), { scores: { SCORE_UPDATE: params(
+          detail({ autoRobot1Leave: true, autoRobot1Park: true, autoHiveTips: 1, teleopHiveTips: 1, autoLeavePoints: 3, autoParkPoints: 5,
+                   autoHivePoints: 20, teleopHivePoints: 24, flowersOwned: late ? 1 : 0, teleopFlowerPoints: late ? 10 : 0, teleopRobot2Park: late, teleopParkPoints: late ? 5 : 0 }),
+          detail({ autoRobot1Leave: true, autoRobot2Leave: true, autoRobot2Park: true, teleopHiveTips: 2, autoLeavePoints: 6, autoParkPoints: 5,
+                   autoHivePoints: 4, teleopHivePoints: 46, foulPointsCommitted: 5, flowersOwned: late ? 2 : 0, teleopFlowerPoints: late ? 20 : 0, teleopGardenPoints: late ? 3 : 0 })) } });
+      }
+      const tie = kind === 'tie';
+      const red = detail({ autoRobot1Leave: true, autoRobot2Leave: true, autoParkPoints: 5, autoLeavePoints: 6, autoHivePoints: 20, teleopHivePoints: 20,
+                           teleopFlowerPoints: 10, teleopGardenPoints: 2, teleopParkPoints: 10, foulPointsCommitted: 20, swarmRP: true });
+      const blue = detail({ autoRobot1Leave: true, autoLeavePoints: 3, autoParkPoints: 5, autoHivePoints: 4, teleopHivePoints: 60,
+                            teleopFlowerPoints: tie ? 0 : 20, teleopGardenPoints: tie ? 1 : 4, teleopParkPoints: 5, swarmRP: true, pollinator1RP: true });
+      const sp = params(red, blue);
+      sp.redScore = red.preFoulTotal; sp.blueScore = blue.preFoulTotal + red.foulPointsCommitted;
+      if (tie) sp.blueScore = sp.redScore;
+      sp.blueHighScore = !tie;
+      const winner = sp.redScore === sp.blueScore ? 'tie' : sp.redScore > sp.blueScore ? 'red' : 'blue';
+      return { mode: 'results', lineup: lineup, scores: { SHOW_RESULTS: sp },
+               results: { red_score: sp.redScore, blue_score: sp.blueScore, winner: winner, short_name: 'Q12', field: 1 } };
+    }
+
+    // ── Follow the scoring system ─────────────────────────────────────────────
+    let shown = undefined;
+    let shownScores = undefined;
+    async function poll() {
+      try {
+        const res = await fetch('api/match' + (field ? '?field=' + encodeURIComponent(field) : ''), { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (typeof data.now === 'number') clockOffset = data.now - Date.now() / 1000;
+          const skip = (data.mode === 'results' && !showResults) || (data.mode === 'match' && !showTimer);
+          const mode = skip ? null : (data.mode || 'lineup');
+          if (mode) {
+            const scoresKey = JSON.stringify([mode, data.scores || {}, data.results]);
+            if (scoresKey !== shownScores) {
+              shownScores = scoresKey;
+              model = scoreModel(data.scores, mode === 'results' ? data.results : null);
+            }
+            const key = JSON.stringify([mode, data.lineup, data.results, data.match]);
+            if (key !== shown) {
+              shown = key;
+              show({ mode: mode, lineup: withPhotos(data.lineup), results: data.results, match: data.match });
+            } else {
+              if (mode === 'results') buildBreakdownIfChanged();
+              fillScores();
+            }
+          }
+        }
+      } catch (e) {
+        // MatchBox restarting or a network blip: keep showing the last screen
+      }
+      setTimeout(poll, POLL_MS);
+    }
+    // SHOW_RESULTS can arrive just after the result screen: add the breakdown (and RP) then
+    function buildBreakdownIfChanged() {
+      if (breakdownKey() !== breakdownFor) buildBreakdown();
+    }
+
+    const demo = get('demo', '');
+    if (demo) {
+      const screen = demoScreen(demo);
+      model = scoreModel(screen.scores, screen.mode === 'results' ? screen.results : null);
+      show(screen);
+    } else {
+      renderLineup(null);
+      poll();
+    }
+  })();
+  </script>
+</body>
+</html>

@@ -37,6 +37,12 @@ its timer follow.  Without timestamps the start is when MatchBox received it, as
 preview (matched by short name, e.g. ``Q10``; recent previews are kept for that), else the latest
 preview on that field.
 
+**Score details** - the scoring system's messages with scores in them (``SCORE_UPDATE`` all
+through the match, ``SHOW_RESULTS``, ``MATCH_COMMIT``, ``MATCH_POST``) are kept as they came, the
+latest of each type per field, for season overlays (``web_overlays/biobuzz.html``) to read the
+season's own score breakdown from.  They're dropped when another match or preview comes on that
+field, so a match never shows the previous one's scores.
+
 ``LineupStore`` keeps the latest screen - preview, match or result - overall and per field.  ``overlay_payload()`` turns it into the overlay's JSON, with each
 team's robot photo for its alliance: the red-sign photo (``<team>-red.png``) for red teams and the
 blue-sign one for blue teams, else the team's single photo (``<team>.png``).
@@ -113,6 +119,47 @@ Screen = Lineup | MatchResult | LiveMatch
 SHOW_MATCH_TYPES: tuple[str, ...] = ("SHOW_MATCH",)
 START_TYPES: tuple[str, ...] = ("MATCH_START", "START_MATCH")  # match event / display command stream
 ABORT_TYPES: tuple[str, ...] = ("MATCH_ABORT", "ABORT_MATCH")
+# Messages whose body (``params`` / ``payload``) carries scores, passed to the overlay as they came
+SCORE_TYPES: tuple[str, ...] = ("SCORE_UPDATE", "SHOW_RESULTS", "MATCH_COMMIT", "MATCH_POST")
+
+
+@dataclass(frozen=True)
+class ScoreDetails:
+    """The body of a message with scores in it (``SCORE_TYPES``), kept for the overlay."""
+    kind: str
+    short_name: str
+    number: int
+    field: int
+    body: dict[str, object]
+    received: float
+
+    @property
+    def key(self) -> str:
+        return _match_key(self.short_name, self.number) if (self.short_name or self.number) else ""
+
+
+def parse_score_details(data: object) -> ScoreDetails | None:
+    """A ``SCORE_TYPES`` message's body, or None for anything else (or an ``init`` replay)."""
+    if not isinstance(data, dict):
+        return None
+    message = cast(dict[str, object], data)
+    kind = message.get("updateType") or message.get("type")
+    if kind not in SCORE_TYPES or message.get("init") is True:
+        return None
+    body = message.get("payload") if "updateType" in message else message.get("params")
+    if not isinstance(body, dict):
+        return None
+    b = cast(dict[str, object], body)
+    return ScoreDetails(cast(str, kind), _str(b.get("shortName")), _int(b.get("number")),
+                        _int(b.get("field"), _int(message.get("field"))), b, time.time())
+
+
+def _screen_key(screen: Screen) -> str:
+    if isinstance(screen, LiveMatch):
+        return screen.key
+    if isinstance(screen, MatchResult):
+        return _match_key(screen.short_name, screen.number) if (screen.short_name or screen.number) else ""
+    return ""
 
 
 @dataclass(frozen=True)
@@ -289,6 +336,7 @@ class LineupStore:
         self._latest: Screen | None = None
         self._by_field: dict[int, Screen] = {}
         self._previews: OrderedDict[str, Lineup] = OrderedDict()  # match key -> its latest preview
+        self._scores: dict[int, dict[str, ScoreDetails]] = {}  # field -> message type -> latest
         self.clock: ServerClock = ServerClock()
 
     def update(self, data: object, backlog: bool = False) -> Screen | None:
@@ -304,6 +352,10 @@ class LineupStore:
         if server_ts is not None:
             with self._lock:
                 self.clock.sample(server_ts, received)
+        details = None if backlog else parse_score_details(data)
+        if details is not None:
+            with self._lock:
+                self._scores.setdefault(details.field, {})[details.kind] = details
         lineup = parse_preview(data)
         if lineup is not None:
             with self._lock:
@@ -430,8 +482,37 @@ class LineupStore:
         self._by_field[live.field] = live
 
     def _show(self, screen: Screen) -> None:
+        previous = self._by_field.get(screen.field)
+        if (isinstance(screen, Lineup) or previous is None or isinstance(previous, Lineup)
+                or _screen_key(previous) != _screen_key(screen)):
+            self._drop_scores(screen, previous)
         self._latest = screen
         self._by_field[screen.field] = screen
+
+    def _drop_scores(self, screen: Screen, previous: Screen | None) -> None:
+        """Forget the scores on ``screen``'s field when another match (or a preview) comes on: but
+        not those of the match itself, which can come before it's shown (``MATCH_POST`` before
+        the result screen, a ``SCORE_UPDATE`` before ``SHOW_MATCH``)."""
+        key = _screen_key(screen)
+        for field in {screen.field, 0}:
+            kept = {kind: d for kind, d in self._scores.get(field, {}).items()
+                    if key and (d.key == key or (not d.key and previous is not None
+                                                 and isinstance(previous, LiveMatch | MatchResult)
+                                                 and _screen_key(previous) == key))}
+            self._scores[field] = kept
+
+    def scores(self, screen: Screen | None) -> dict[str, dict[str, object]]:
+        """The score messages for ``screen``'s match: message type -> its body (latest each)."""
+        if screen is None or isinstance(screen, Lineup):
+            return {}
+        key = _screen_key(screen)
+        with self._lock:
+            found: dict[str, ScoreDetails] = {}
+            for field in (0, screen.field):  # a message without a field, then the field's own
+                for kind, d in self._scores.get(field, {}).items():
+                    if (not d.key or not key or d.key == key) and (kind not in found or d.received >= found[kind].received):
+                        found[kind] = d
+            return {kind: d.body for kind, d in found.items()}
 
     def get(self, field: int | None = None) -> Screen | None:
         """What to show: the latest preview or result, or the latest on ``field``."""
@@ -454,13 +535,16 @@ def _lineup_dict(lineup: Lineup, photo_url: Callable[[str, str], str | None]) ->
     }
 
 
-def overlay_payload(screen: Screen | None, photo_url: Callable[[str, str], str | None]) -> dict[str, object]:
+def overlay_payload(screen: Screen | None, photo_url: Callable[[str, str], str | None],
+                    scores: dict[str, dict[str, object]] | None = None) -> dict[str, object]:
     """JSON for the overlay.  ``photo_url(team, alliance)`` gives a robot photo URL or None.
+    ``scores`` (``LineupStore.scores()``) are the match's score messages, as ``scores``.
 
     ``mode`` is "lineup" (``lineup`` set), "match" (``match`` set: the match on screen, with its
     start time; ``lineup`` too when known), "results" (``results`` set, and ``lineup`` when known)
     or "none".  ``now`` is MatchBox's clock, so the overlay can run the timer on the same clock."""
-    payload: dict[str, object] = {"mode": "none", "lineup": None, "results": None, "match": None, "now": time.time()}
+    payload: dict[str, object] = {"mode": "none", "lineup": None, "results": None, "match": None,
+                                  "scores": scores or {}, "now": time.time()}
     if isinstance(screen, Lineup):
         payload.update(mode="lineup", lineup=_lineup_dict(screen, photo_url))
     elif isinstance(screen, LiveMatch):
