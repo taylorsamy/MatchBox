@@ -157,6 +157,14 @@ When the match's results are posted (`MATCH_POST`), it switches to the result: "
 - `auto=30&transition=8&teleop=120&endgameAt=60`: the periods' lengths in seconds, and when, in TeleOp's countdown, the last part starts. `autoLabel`, `transitionLabel`, `teleopLabel`, `endgameLabel` (default `Flowers`), `readyLabel`, `overLabel` and `abortedLabel` rename them, e.g. for next season's game
 - `redTeam1=10298&redName1=...&blueTeam1=...` (up to 3 per alliance): a fixed lineup instead of following the scoring system. Add `redScore=62&blueScore=68` to show it as a result, or `elapsed=95&freeze=1` to show the match screen 95 seconds in, e.g. to try the look
 
+**BioBuzz overlay.** `http://ftcvideo.local/overlays/biobuzz.html` is the same overlay in this season's black-and-honey look, with the score details from the scoring system, like the audience display's:
+
+- **Lineup**: both alliances with their robot photos, team numbers, names and rankings.
+- **During the match**: a scoreboard along the bottom (the camera shows through above it): each alliance's robots with their **L**eave and **P**ark (autonomous park until TeleOp, then the end park), hive tips, flowers owned out of 4, foul points the other alliance gave them (when there are some), the score, and the timer in the middle. `?fullscreen=1` is the no-camera version: robots down each side, a large timer, and the scores and details in the middle.
+- **Results**: "Red/Blue Alliance Wins" with both alliances' robots (the winner's under a Winner header), both scores, and the breakdown: Leave & Park, Hive, Flower, Garden and Foul points for each alliance. Qualification matches also show the ranking points each alliance earned (Swarm, Pollinator 1, Pollinator 2), and a new event high score is marked.
+
+The details come from the scoring system's `SCORE_UPDATE` messages during the match and `SHOW_RESULTS` when the results are shown, so they're as current as the scorekeeper's (referee tablets') scoring. It takes the same options as `match.html` (`field`, `title`, `event`, `match`, `results`, `timer`, `fullscreen`, `matchBackground`, `transparent`, `logo`, the period lengths and labels), plus `details=0` to hide the details during the match and `rp=0` to hide ranking points. `demo=lineup`, `demo=auto`, `demo=teleop`, `demo=endgame`, `demo=results` or `demo=tie` shows sample teams and scores, to try the look without the scoring system. To show the season logo in the title panels, save it in the `web_overlays` folder and add e.g. `logo=biobuzz-logo.svg`.
+
 **Using the photos (e.g. in an overlay):** every photo is named after its team number.
 
 - Files: `<output dir>/<event code>/robot_photos/processed/<team>.png`, or `<team>-red.png` and `<team>-blue.png` with two photos per team. Thumbnails are in `thumbs/`, and every original upload is kept in `originals/`.
