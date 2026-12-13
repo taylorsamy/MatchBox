@@ -89,6 +89,7 @@ logger = logging.getLogger("matchbox")
 from local_video_processor import LocalVideoProcessor
 from companion import VARIABLE_MUSIC, CompanionClient
 from music import MusicPlayer, output_devices, parse_playlists
+from rule_editor import RuleEditor
 from robot_photos import RobotPhotoProcessor
 from team_list import TeamDirectory
 from match_lineup import LineupStore, LiveMatch, Lineup, MatchEndTimer, MatchResult, Screen, match_end_message
@@ -1803,7 +1804,7 @@ class MatchBoxGUI:
         self.companion_host_var: tk.StringVar = tk.StringVar()
         self.companion_port_var: tk.IntVar = tk.IntVar()
         self.companion_variables_var: tk.BooleanVar = tk.BooleanVar(value=True)
-        self.companion_mappings_text: tk.Text  # initialized in create_companion_tab
+        self.companion_rules: RuleEditor  # initialized in create_companion_tab
 
         # Robot photo settings
         self.photos_enabled_var: tk.BooleanVar = tk.BooleanVar(value=True)
@@ -1826,7 +1827,7 @@ class MatchBoxGUI:
         self.music_now_var: tk.StringVar = tk.StringVar(value="Stopped")
         self.music_track_var: tk.StringVar = tk.StringVar()
         self.music_playlists_text: tk.Text  # initialized in create_music_tab
-        self.music_rules_text: tk.Text
+        self.music_rules: RuleEditor
         self.music_playlist_combo: ttk.Combobox
         self.music_device_combo: ttk.Combobox
         self.music_pause_button: ttk.Button
@@ -2306,8 +2307,8 @@ class MatchBoxGUI:
         ttk.Label(companion_frame, text="Signal to Button Mapping", font=("", 12, "bold")).grid(
             row=4, column=0, columnspan=4, sticky=tk.W, pady=(10, 5))
 
-        self.companion_mappings_text = tk.Text(companion_frame, height=6, width=70, wrap="none")
-        self.companion_mappings_text.grid(row=5, column=0, columnspan=4, sticky=tk.W, pady=2)
+        self.companion_rules = RuleEditor(companion_frame, "companion", seen_events=self._seen_scoring_events, height=170)
+        self.companion_rules.grid(row=5, column=0, columnspan=4, sticky=tk.EW, pady=2)
 
         ttk.Label(companion_frame,
                   text="\n".join([
@@ -2365,28 +2366,36 @@ class MatchBoxGUI:
         header.grid(row=0, column=0, sticky=tk.EW)
         ttk.Label(header, text="Playlists (Name = folder):").pack(side=tk.LEFT)
         ttk.Button(header, text="Add folder…", command=self.music_add_folder).pack(side=tk.RIGHT)
-        self.music_playlists_text = tk.Text(playlists, height=6, width=48, wrap="none")
+        self.music_playlists_text = tk.Text(playlists, height=6, width=30, wrap="none")
         self.music_playlists_text.grid(row=1, column=0, sticky=tk.W, pady=2)
 
         rules = ttk.Frame(music_frame, padding="0")
         rules.grid(row=2, column=1, sticky=tk.NW, padx=(15, 0), pady=(8, 0))
-        ttk.Label(rules, text="Scoring system rules (MESSAGE = action):").grid(row=0, column=0, sticky=tk.W, pady=(4, 0))
-        self.music_rules_text = tk.Text(rules, height=6, width=44, wrap="none")
-        self.music_rules_text.grid(row=1, column=0, sticky=tk.W, pady=2)
+        ttk.Label(rules, text="Scoring system rules:").grid(row=0, column=0, sticky=tk.W, pady=(4, 0))
+        self.music_rules = RuleEditor(rules, "music", playlists=self._music_playlist_names,
+                                      seen_events=self._seen_scoring_events, height=140)
+        self.music_rules.grid(row=1, column=0, sticky=tk.W, pady=2)
 
         ttk.Label(music_frame,
                   text="\n".join([
-                      "Actions: play <playlist>, stop, pause, resume, next, volume <0-100>. Messages: SHOW_PREVIEW, SHOW_MATCH,",
-                      "START_MATCH, MATCH_LOAD, MATCH_START, MATCH_ABORT, MATCH_POST (web admin: Scoring Events tab lists all),",
-                      "and MATCH_END (MatchBox's own, when the match timer runs out; not after an abort).",
+                      "Rules: MATCH_END is MatchBox's own, when the match timer runs out (not after an abort). Type any other",
+                      "message type into a rule's first box (web admin: the Scoring Events tab lists all).",
                       f"Companion buttons (Generic HTTP): http://{self.config.mdns_name}:{self.config.web_port}/music/api/play?playlist=Lunch,",
                       "/music/api/stop, /pause, /resume, /toggle, /next, /volume?value=60 (add &pin=... with a PIN).",
                   ]),
                   foreground="gray").grid(row=3, column=0, columnspan=2, sticky=tk.W, pady=(6, 0))
 
+    def _music_playlist_names(self) -> list[str]:
+        """The playlists typed in (saved or not)"""
+        return [p.name for p in parse_playlists(self.music_playlists_text.get("1.0", "end-1c"))[0]]
+
+    def _seen_scoring_events(self) -> list[str]:
+        """Message types the scoring system has sent, for the rule editors' message lists"""
+        return self.matchbox.scoring_events.seen_types() if self.matchbox is not None else []
+
     def _refresh_music_playlists(self) -> None:
         """Fill the playlist picker from the playlists typed in (saved or not)"""
-        names = [p.name for p in parse_playlists(self.music_playlists_text.get("1.0", "end-1c"))[0]]
+        names = self._music_playlist_names()
         _ = self.music_playlist_combo.configure(values=names)
         if names and self.music_playlist_var.get() not in names:
             self.music_playlist_var.set(names[0])
@@ -2682,7 +2691,7 @@ class MatchBoxGUI:
         self.config.companion_host = self.companion_host_var.get().strip() or '127.0.0.1'
         self.config.companion_port = self._int_or(self.companion_port_var, 8000) or 8000
         self.config.companion_set_variables = self.companion_variables_var.get()
-        self.config.companion_mappings = self.companion_mappings_text.get("1.0", "end-1c")
+        self.config.companion_mappings = self.companion_rules.get_text()
         # Robot photo settings
         self.config.robot_photos_enabled = self.photos_enabled_var.get()
         self.config.robot_photo_alliance_colors = self.photo_colors_var.get()
@@ -2702,7 +2711,7 @@ class MatchBoxGUI:
         self.config.music_pin = self.music_pin_var.get().strip()
         self.config.music_volume = int(self.music_volume_var.get())
         self.config.music_playlists = self.music_playlists_text.get("1.0", "end-1c")
-        self.config.music_rules = self.music_rules_text.get("1.0", "end-1c")
+        self.config.music_rules = self.music_rules.get_text()
 
     def load_config_to_gui(self, config: MatchBoxConfig) -> None:
         """Load configuration into GUI"""
@@ -2753,8 +2762,7 @@ class MatchBoxGUI:
         self.companion_host_var.set(config.companion_host)
         self.companion_port_var.set(config.companion_port)
         self.companion_variables_var.set(config.companion_set_variables)
-        self.companion_mappings_text.delete("1.0", tk.END)
-        self.companion_mappings_text.insert("1.0", config.companion_mappings)
+        self.companion_rules.set_text(config.companion_mappings)
 
         # Load robot photo settings
         self.photos_enabled_var.set(config.robot_photos_enabled)
@@ -2776,8 +2784,7 @@ class MatchBoxGUI:
         self.music_volume_label_var.set(str(config.music_volume))
         self.music_playlists_text.delete("1.0", tk.END)
         self.music_playlists_text.insert("1.0", config.music_playlists)
-        self.music_rules_text.delete("1.0", tk.END)
-        self.music_rules_text.insert("1.0", config.music_rules)
+        self.music_rules.set_text(config.music_rules)
         self._refresh_music_playlists()
 
     def save_config(self) -> None:

@@ -378,10 +378,10 @@
 
     <div class="form-section">
         <h2>Scoring System Rules</h2>
-        <textarea id="cfg-music-rules" rows="6" spellcheck="false" placeholder="SHOW_PREVIEW = play Walk-in&#10;MATCH_START = stop&#10;MATCH_END = play Between matches"></textarea>
-        <p class="form-hint" style="margin-left:0;">One rule per line: <code>SCORING_SYSTEM_MESSAGE = action</code>. Actions: <code>play &lt;playlist&gt;</code>, <code>stop</code>, <code>pause</code>, <code>resume</code>, <code>next</code>, <code>volume &lt;0-100&gt;</code>.
-            Messages: <code>SHOW_PREVIEW</code>, <code>SHOW_MATCH</code>, <code>START_MATCH</code> (audience display) and <code>MATCH_LOAD</code>, <code>MATCH_START</code>, <code>MATCH_ABORT</code>, <code>MATCH_COMMIT</code>, <code>MATCH_POST</code> (match events), and <code>MATCH_END</code>, MatchBox's own when the match timer runs out (not after an abort); the Scoring Events tab shows everything the scoring system sends.
-            Playing the playlist that is already playing does nothing, so it never restarts.</p>
+        <p class="form-hint" style="margin-left:0; margin-bottom:10px;">What the music does when the scoring system sends a message. Playing the playlist that is already playing does nothing, so it never restarts.</p>
+        <div class="rule-editor" id="music-rules"></div>
+        <textarea id="cfg-music-rules" rows="6" spellcheck="false" placeholder="SHOW_PREVIEW = play Walk-in&#10;MATCH_START = stop&#10;MATCH_END = play Between matches" hidden></textarea>
+        <p class="form-hint" style="margin-left:0;"><code>MATCH_END</code> is MatchBox's own, sent when the match timer runs out (not after an abort); the Scoring Events tab shows everything the scoring system sends. As text: <code>MESSAGE = play &lt;playlist&gt;</code>, <code>stop</code>, <code>pause</code>, <code>resume</code>, <code>next</code> or <code>volume &lt;0-100&gt;</code>.</p>
         <ul class="music-problems" id="music-problems"></ul>
         <p class="form-hint" style="margin-left:0;">Save Config to apply changes.</p>
     </div>
@@ -535,6 +535,7 @@
     <iframe id="obs-frame" src="about:blank" allowfullscreen></iframe>
 </div>
 
+<script src="rule-editor.js"></script>
 <script src="admin.js"></script>
 </body>
 </html>
